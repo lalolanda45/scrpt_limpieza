@@ -6,6 +6,7 @@
   "CleanAppxPackages": true,
   "CleanRecycleBin": true,
   "CleanChromeSessions": true,
+  "CleanChromeProfiles": true,
   "CleanNewDesktopItems": true,
   "ResetWallpaper": true,
   "DefaultWallpaperPath": "",

@@ -67,6 +67,7 @@ function Get-Config {
         CleanAppxPackages          = $true
         CleanRecycleBin            = $true
         CleanChromeSessions        = $true
+        CleanChromeProfiles        = $true
         CleanNewDesktopItems       = $true
         ResetWallpaper             = $true
         DefaultWallpaperPath       = ""
@@ -536,6 +537,56 @@ foreach ($prof in $userProfiles) {
                             Write-Log "Simulacion sesion Chrome: eliminar '$targetFile'" "DRYRUN"
                         } else {
                             Remove-Item -LiteralPath $targetFile -Force -ErrorAction SilentlyContinue
+                        }
+                    }
+                }
+            }
+            # Eliminar perfiles adicionales de Chrome (Profile *, Guest Profile) y limpiar Local State
+            $cleanChromeProfiles = if ($config.PSObject.Properties["CleanChromeProfiles"]) { [bool]$config.CleanChromeProfiles } else { $true }
+            if ($cleanChromeProfiles) {
+                $extraProfiles = Get-ChildItem -LiteralPath $chromeUserData -Directory -ErrorAction SilentlyContinue |
+                    Where-Object { $_.Name -like "Profile *" -or $_.Name -eq "Guest Profile" }
+                foreach ($ep in $extraProfiles) {
+                    if ($DryRun) {
+                        Write-Log "Simulacion perfil Chrome: eliminar '$($ep.FullName)'" "DRYRUN"
+                    } else {
+                        Write-Log "Eliminando perfil adicional de Chrome: $($ep.FullName)"
+                        try {
+                            Remove-Item -LiteralPath $ep.FullName -Recurse -Force -ErrorAction Stop
+                        } catch {
+                            $null = & cmd.exe /c "rmdir /s /q `"$($ep.FullName)`"" 2>&1
+                        }
+                    }
+                }
+
+                # Limpiar referencias a perfiles eliminados en 'Local State' para evitar perfiles fantasma
+                $localStatePath = Join-Path $chromeUserData "Local State"
+                if ((Test-Path -LiteralPath $localStatePath) -and ($extraProfiles.Count -gt 0)) {
+                    if ($DryRun) {
+                        Write-Log "Simulacion Chrome Local State: limpiar $($extraProfiles.Count) perfiles de '$localStatePath'" "DRYRUN"
+                    } else {
+                        try {
+                            $lsJson = Get-Content -LiteralPath $localStatePath -Raw -Encoding UTF8 | ConvertFrom-Json
+                            if ($lsJson.PSObject.Properties["profile"]) {
+                                $profObj = $lsJson.profile
+                                if ($profObj.PSObject.Properties["info_cache"] -and $profObj.info_cache) {
+                                    foreach ($ep in $extraProfiles) {
+                                        if ($profObj.info_cache.PSObject.Properties[$ep.Name]) {
+                                            $profObj.info_cache.PSObject.Properties.Remove($ep.Name)
+                                        }
+                                    }
+                                }
+                                if ($profObj.PSObject.Properties["last_active_profiles"]) {
+                                    $profObj.last_active_profiles = @("Default")
+                                }
+                                if ($profObj.PSObject.Properties["last_used"]) {
+                                    $profObj.last_used = "Default"
+                                }
+                                $lsJson | ConvertTo-Json -Depth 20 -Compress | Set-Content -LiteralPath $localStatePath -Encoding UTF8 -Force
+                                Write-Log "Chrome Local State actualizado (solo perfil Default)."
+                            }
+                        } catch {
+                            Write-Log "No se pudo actualizar Chrome Local State: $($_.Exception.Message)" "WARN"
                         }
                     }
                 }

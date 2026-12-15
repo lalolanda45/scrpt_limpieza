@@ -1,0 +1,415 @@
+<#
+.SYNOPSIS
+    Limpieza integral de la estacion de trabajo Windows durante el apagado.
+.DESCRIPTION
+    1. Detecta y desinstala silenciosamente software nuevo instalado despues de la linea base
+       (HKLM 64/32, perfiles de usuario via NTUSER.DAT/HKEY_USERS y paquetes Appx).
+    2. Limpia archivos temporales del sistema, de todos los perfiles y caches de navegadores.
+    3. Vacia las carpetas de Descargas de todos los perfiles y Public\Downloads en la unidad del SO.
+    Soporta -DryRun para simular sin modificar el sistema y genera logs rotativos.
+#>
+[CmdletBinding()]
+param(
+    [string]$BaseDir = $PSScriptRoot,
+    [switch]$DryRun
+)
+
+Set-StrictMode -Version Latest
+$ErrorActionPreference = "Continue"
+
+$swTotal      = [System.Diagnostics.Stopwatch]::StartNew()
+$configPath   = Join-Path $BaseDir "config.json"
+$baselinePath = Join-Path $BaseDir "baseline.json"
+$logDir       = Join-Path $BaseDir "logs"
+
+if (-not (Test-Path $logDir)) {
+    New-Item -Path $logDir -ItemType Directory -Force | Out-Null
+}
+$logFile = Join-Path $logDir ("cleanup-{0}.log" -f (Get-Date -Format "yyyyMMdd-HHmmss"))
+
+function Write-Log {
+    param(
+        [string]$Message,
+        [ValidateSet("INFO", "WARN", "ERROR", "DRYRUN")]
+        [string]$Level = "INFO"
+    )
+    $line = "{0} [{1}] {2}" -f (Get-Date -Format "yyyy-MM-dd HH:mm:ss"), $Level, $Message
+    try {
+        Add-Content -Path $logFile -Value $line -Encoding UTF8 -ErrorAction SilentlyContinue
+    } catch {}
+    if ($DryRun) {
+        Write-Host $line
+    }
+}
+
+function Invoke-LogRotation {
+    param([int]$KeepCount = 20)
+    Get-ChildItem -Path $logDir -Filter "cleanup-*.log" -File -ErrorAction SilentlyContinue |
+        Sort-Object LastWriteTime -Descending |
+        Select-Object -Skip $KeepCount |
+        Remove-Item -Force -ErrorAction SilentlyContinue
+}
+
+function Get-Config {
+    $defaults = [pscustomobject]@{
+        UninstallTimeoutSeconds    = 45
+        CleanPrefetch              = $false
+        CleanAppxPackages          = $true
+        LogRetentionCount          = 20
+        WhitelistPublishers        = @("Microsoft Corporation", "Microsoft")
+        WhitelistNamePatterns      = @("^Microsoft Edge.*", "^Microsoft Visual C\+\+.*", "^Windows.*")
+        ExcludedProfileFolders     = @("All Users", "Default", "Default User", "Public", "defaultuser0")
+    }
+    if (Test-Path $configPath) {
+        try {
+            return Get-Content -Path $configPath -Raw -Encoding UTF8 | ConvertFrom-Json
+        } catch {
+            Write-Log "Error leyendo config.json, usando valores por defecto: $($_.Exception.Message)" "WARN"
+        }
+    }
+    return $defaults
+}
+
+function Read-UninstallKey {
+    param(
+        [string]$RegistryPath,
+        [string]$Scope,
+        [string]$ProfileName = "MACHINE"
+    )
+
+    $items = New-Object System.Collections.Generic.List[object]
+    if (-not (Test-Path $RegistryPath)) { return $items }
+
+    Get-ChildItem -Path $RegistryPath -ErrorAction SilentlyContinue | ForEach-Object {
+        try {
+            $props = Get-ItemProperty -Path $_.PSPath -ErrorAction Stop
+            $displayName = $props.PSObject.Properties["DisplayName"]
+            if (-not $displayName -or [string]::IsNullOrWhiteSpace($displayName.Value)) { return }
+
+            $sysComp = $props.PSObject.Properties["SystemComponent"]
+            if ($sysComp -and $sysComp.Value -eq 1) { return }
+
+            $parentKey = $props.PSObject.Properties["ParentKeyName"]
+            if ($parentKey -and -not [string]::IsNullOrWhiteSpace($parentKey.Value)) { return }
+
+            $items.Add([pscustomobject]@{
+                KeyName              = $_.PSChildName
+                Scope                = $Scope
+                Profile              = $ProfileName
+                DisplayName          = [string]$displayName.Value
+                Publisher            = if ($props.PSObject.Properties["Publisher"]) { [string]$props.Publisher } else { "" }
+                QuietUninstallString = if ($props.PSObject.Properties["QuietUninstallString"]) { [string]$props.QuietUninstallString } else { "" }
+                UninstallString      = if ($props.PSObject.Properties["UninstallString"]) { [string]$props.UninstallString } else { "" }
+            })
+        } catch {}
+    }
+    return $items
+}
+
+function Get-CurrentWin32Software {
+    param([string[]]$ExcludedFolders)
+
+    $list = New-Object System.Collections.Generic.List[object]
+    foreach ($e in (Read-UninstallKey -RegistryPath "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall" -Scope "HKLM64")) { $list.Add($e) }
+    foreach ($e in (Read-UninstallKey -RegistryPath "HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall" -Scope "HKLM32")) { $list.Add($e) }
+
+    $usersRoot = Join-Path $env:SystemDrive "Users"
+    if (Test-Path $usersRoot) {
+        $loadedSids = @{}
+        Get-ChildItem -Path "HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList" -ErrorAction SilentlyContinue | ForEach-Object {
+            $sid = $_.PSChildName
+            $imgPath = (Get-ItemProperty -Path $_.PSPath -Name "ProfileImagePath" -ErrorAction SilentlyContinue).ProfileImagePath
+            if ($imgPath) { $loadedSids[$imgPath.TrimEnd('\').ToLowerInvariant()] = $sid }
+        }
+
+        $profiles = Get-ChildItem -Path $usersRoot -Directory -ErrorAction SilentlyContinue |
+            Where-Object { $ExcludedFolders -notcontains $_.Name }
+
+        foreach ($prof in $profiles) {
+            $profPathKey = $prof.FullName.TrimEnd('\').ToLowerInvariant()
+            $sid = $loadedSids[$profPathKey]
+
+            if ($sid -and (Test-Path "Registry::HKEY_USERS\$sid")) {
+                $uPath = "Registry::HKEY_USERS\$sid\Software\Microsoft\Windows\CurrentVersion\Uninstall"
+                foreach ($e in (Read-UninstallKey -RegistryPath $uPath -Scope "HKCU" -ProfileName $prof.Name)) { $list.Add($e) }
+            } else {
+                $ntUserDat = Join-Path $prof.FullName "NTUSER.DAT"
+                if (Test-Path $ntUserDat) {
+                    $tempHive = "HKU\SC_CLN_$($prof.Name -replace '[^a-zA-Z0-9]', '_')"
+                    $null = & reg.exe load $tempHive $ntUserDat 2>&1
+                    if ($LASTEXITCODE -eq 0) {
+                        try {
+                            $uPath = "Registry::HKEY_USERS\$($tempHive.Substring(4))\Software\Microsoft\Windows\CurrentVersion\Uninstall"
+                            foreach ($e in (Read-UninstallKey -RegistryPath $uPath -Scope "HKCU" -ProfileName $prof.Name)) { $list.Add($e) }
+                        } finally {
+                            [gc]::Collect()
+                            [gc]::WaitForPendingFinalizers()
+                            Start-Sleep -Milliseconds 150
+                            $null = & reg.exe unload $tempHive 2>&1
+                        }
+                    }
+                }
+            }
+        }
+    }
+    return $list
+}
+
+function Test-IsWhitelisted {
+    param($App, $Config)
+
+    if ($Config.WhitelistPublishers -and $App.Publisher) {
+        foreach ($pub in $Config.WhitelistPublishers) {
+            if ($App.Publisher -eq $pub) { return $true }
+        }
+    }
+    if ($Config.WhitelistNamePatterns -and $App.DisplayName) {
+        foreach ($pattern in $Config.WhitelistNamePatterns) {
+            if ($App.DisplayName -match $pattern) { return $true }
+        }
+    }
+    return $false
+}
+
+function Build-SilentUninstallCommand {
+    param($App)
+
+    $raw = if (-not [string]::IsNullOrWhiteSpace($App.QuietUninstallString)) {
+        $App.QuietUninstallString.Trim()
+    } elseif (-not [string]::IsNullOrWhiteSpace($App.UninstallString)) {
+        $App.UninstallString.Trim()
+    } else {
+        return $null
+    }
+
+    # Caso 1: Windows Installer (MSI)
+    if ($raw -match '(?i)msiexec(\.exe)?') {
+        if ($raw -match '(\{[0-9A-Fa-f\-]{36}\})') {
+            return @{ FilePath = "msiexec.exe"; Arguments = "/x $($Matches[1]) /qn /norestart" }
+        }
+        $cleanArgs = ($raw -replace '(?i)^"?.*msiexec(\.exe)?"?\s*', '') -replace '(?i)/i\b', '/x'
+        if ($cleanArgs -notmatch '(?i)/q') { $cleanArgs += " /qn /norestart" }
+        return @{ FilePath = "msiexec.exe"; Arguments = $cleanArgs.Trim() }
+    }
+
+    # Separar ejecutable y argumentos
+    $exe = ""
+    $argStr = ""
+    if ($raw.StartsWith('"')) {
+        $endQuote = $raw.IndexOf('"', 1)
+        if ($endQuote -gt 1) {
+            $exe = $raw.Substring(1, $endQuote - 1)
+            $argStr = $raw.Substring($endQuote + 1).Trim()
+        }
+    } else {
+        $exeIdx = $raw.IndexOf('.exe', [System.StringComparison]::OrdinalIgnoreCase)
+        if ($exeIdx -gt 0) {
+            $exe = $raw.Substring(0, $exeIdx + 4)
+            $argStr = $raw.Substring($exeIdx + 4).Trim()
+        } else {
+            return @{ FilePath = "cmd.exe"; Arguments = "/c $raw" }
+        }
+    }
+
+    if ([string]::IsNullOrWhiteSpace($App.QuietUninstallString)) {
+        # Inferir flags silenciosos si proviene de UninstallString
+        if ($exe -match '(?i)unins\d+\.exe$') {
+            if ($argStr -notmatch '(?i)/VERYSILENT') { $argStr = "$argStr /VERYSILENT /SUPPRESSMSGBOXES /NORESTART".Trim() }
+        } elseif ($argStr -notmatch '(?i)(/S|/silent|/quiet|/qn|--silent|-s)\b') {
+            $argStr = "$argStr /S".Trim()
+        }
+    }
+
+    return @{ FilePath = $exe; Arguments = $argStr }
+}
+
+function Invoke-ProcessWithTimeout {
+    param(
+        [string]$FilePath,
+        [string]$Arguments,
+        [int]$TimeoutSeconds = 45
+    )
+
+    $psi = New-Object System.Diagnostics.ProcessStartInfo
+    $psi.FileName = $FilePath
+    $psi.Arguments = $Arguments
+    $psi.UseShellExecute = $false
+    $psi.CreateNoWindow = $true
+    $psi.WindowStyle = [System.Diagnostics.ProcessWindowStyle]::Hidden
+
+    $proc = [System.Diagnostics.Process]::Start($psi)
+    if (-not $proc) { return -1 }
+
+    $exited = $proc.WaitForExit($TimeoutSeconds * 1000)
+    if (-not $exited) {
+        Write-Log "Timeout ($TimeoutSeconds s) alcanzado para PID $($proc.Id) ($FilePath). Terminando arbol de procesos..." "WARN"
+        $null = & taskkill.exe /PID $proc.Id /T /F 2>&1
+        return -2
+    }
+    return $proc.ExitCode
+}
+
+function Clear-DirectoryFast {
+    param(
+        [string]$Path,
+        [switch]$Simulate
+    )
+
+    if (-not (Test-Path -LiteralPath $Path)) { return }
+
+    if ($Simulate) {
+        $count = (Get-ChildItem -LiteralPath $Path -Force -ErrorAction SilentlyContinue | Measure-Object).Count
+        Write-Log "Simulacion: vaciar '$Path' ($count elementos de primer nivel)." "DRYRUN"
+        return
+    }
+
+    try {
+        $di = [System.IO.DirectoryInfo]::new($Path)
+        foreach ($file in $di.EnumerateFiles()) {
+            try {
+                $file.Attributes = [System.IO.FileAttributes]::Normal
+                $file.Delete()
+            } catch {}
+        }
+        foreach ($sub in $di.EnumerateDirectories()) {
+            try {
+                $sub.Delete($true)
+            } catch {
+                # Fallback rapido con cmd /c rmdir para rutas largas o atributos rebeldes
+                $null = & cmd.exe /c "rmdir /s /q `"$($sub.FullName)`"" 2>&1
+            }
+        }
+    } catch {
+        Write-Log "No se pudo recorrer '$Path': $($_.Exception.Message)" "WARN"
+    }
+}
+
+# ==============================================================================
+# INICIO DE EJECUCION
+# ==============================================================================
+$config = Get-Config
+Write-Log "=== Inicio de ShutdownCleaner (DryRun=$DryRun, SystemDrive=$env:SystemDrive) ==="
+
+# 1. DESINSTALACION DE SOFTWARE NUEVO
+if (Test-Path $baselinePath) {
+    try {
+        $baseline = Get-Content -Path $baselinePath -Raw -Encoding UTF8 | ConvertFrom-Json
+        $baseKeys = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+        $baseNames = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+
+        foreach ($b in $baseline.Win32) {
+            $null = $baseKeys.Add("$($b.Scope)|$($b.Profile)|$($b.KeyName)")
+            $null = $baseNames.Add("$($b.Scope)|$($b.Profile)|$($b.DisplayName)")
+        }
+
+        $currentWin32 = Get-CurrentWin32Software -ExcludedFolders $config.ExcludedProfileFolders
+        $newApps = foreach ($app in $currentWin32) {
+            $kId = "$($app.Scope)|$($app.Profile)|$($app.KeyName)"
+            $nId = "$($app.Scope)|$($app.Profile)|$($app.DisplayName)"
+            if (-not $baseKeys.Contains($kId) -and -not $baseNames.Contains($nId)) {
+                if (Test-IsWhitelisted -App $app -Config $config) {
+                    Write-Log "Omitido por whitelist: $($app.DisplayName) [$($app.Publisher)]"
+                } else {
+                    $app
+                }
+            }
+        }
+
+        foreach ($app in $newApps) {
+            $cmd = Build-SilentUninstallCommand -App $app
+            if (-not $cmd) {
+                Write-Log "Sin cadena de desinstalacion para: $($app.DisplayName)" "WARN"
+                continue
+            }
+            if ($DryRun) {
+                Write-Log "Simulacion desinstalacion: '$($app.DisplayName)' -> $($cmd.FilePath) $($cmd.Arguments)" "DRYRUN"
+            } else {
+                Write-Log "Desinstalando '$($app.DisplayName)' ($($app.Scope)/$($app.Profile)): $($cmd.FilePath) $($cmd.Arguments)"
+                $code = Invoke-ProcessWithTimeout -FilePath $cmd.FilePath -Arguments $cmd.Arguments -TimeoutSeconds $config.UninstallTimeoutSeconds
+                Write-Log "Resultado '$($app.DisplayName)': ExitCode=$code"
+            }
+        }
+
+        # Paquetes Appx nuevos
+        if ($config.CleanAppxPackages -and $baseline.AppxNames) {
+            $baseAppx = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+            foreach ($n in $baseline.AppxNames) { $null = $baseAppx.Add($n) }
+
+            $currentAppx = Get-AppxPackage -AllUsers -ErrorAction SilentlyContinue |
+                Where-Object { -not $_.IsFramework -and -not $_.NonRemovable }
+
+            foreach ($pkg in $currentAppx) {
+                if (-not $baseAppx.Contains($pkg.Name)) {
+                    if ($DryRun) {
+                        Write-Log "Simulacion Appx: remover '$($pkg.PackageFullName)'" "DRYRUN"
+                    } else {
+                        Write-Log "Removiendo paquete Appx nuevo: $($pkg.PackageFullName)"
+                        Remove-AppxPackage -Package $pkg.PackageFullName -AllUsers -ErrorAction SilentlyContinue
+                    }
+                }
+            }
+        }
+    } catch {
+        Write-Log "Error en fase de desinstalacion: $($_.Exception.Message)" "ERROR"
+    }
+} else {
+    Write-Log "No existe baseline.json en '$baselinePath'. Se omite la desinstalacion de software." "WARN"
+}
+
+# 2. LIMPIEZA DE TEMPORALES Y CACHES DE NAVEGADORES
+Write-Log "Iniciando limpieza de archivos temporales y caches..."
+Clear-DirectoryFast -Path (Join-Path $env:SystemRoot "Temp") -Simulate:$DryRun
+if ($env:TEMP) { Clear-DirectoryFast -Path $env:TEMP -Simulate:$DryRun }
+if ($config.CleanPrefetch) {
+    Clear-DirectoryFast -Path (Join-Path $env:SystemRoot "Prefetch") -Simulate:$DryRun
+}
+
+$usersRoot = Join-Path $env:SystemDrive "Users"
+$userProfiles = @()
+if (Test-Path $usersRoot) {
+    $userProfiles = Get-ChildItem -Path $usersRoot -Directory -ErrorAction SilentlyContinue |
+        Where-Object { $config.ExcludedProfileFolders -notcontains $_.Name }
+}
+
+foreach ($prof in $userProfiles) {
+    $p = $prof.FullName
+
+    # Temp del usuario
+    Clear-DirectoryFast -Path (Join-Path $p "AppData\Local\Temp") -Simulate:$DryRun
+
+    # Caches de navegadores Chromium (Chrome, Edge, Brave) - solo cache, sin tocar marcadores/claves
+    $chromiumBases = @(
+        (Join-Path $p "AppData\Local\Google\Chrome\User Data"),
+        (Join-Path $p "AppData\Local\Microsoft\Edge\User Data"),
+        (Join-Path $p "AppData\Local\BraveSoftware\Brave-Browser\User Data")
+    )
+    foreach ($cBase in $chromiumBases) {
+        if (-not (Test-Path $cBase)) { continue }
+        $subProfiles = Get-ChildItem -Path $cBase -Directory -ErrorAction SilentlyContinue |
+            Where-Object { $_.Name -eq "Default" -or $_.Name -like "Profile *" }
+        foreach ($sp in $subProfiles) {
+            foreach ($cacheRel in @("Cache\Cache_Data", "Cache", "Code Cache", "GPUCache", "Service Worker\CacheStorage")) {
+                Clear-DirectoryFast -Path (Join-Path $sp.FullName $cacheRel) -Simulate:$DryRun
+            }
+        }
+    }
+
+    # Cache de Firefox
+    $ffProfilesRoot = Join-Path $p "AppData\Local\Mozilla\Firefox\Profiles"
+    if (Test-Path $ffProfilesRoot) {
+        Get-ChildItem -Path $ffProfilesRoot -Directory -ErrorAction SilentlyContinue | ForEach-Object {
+            Clear-DirectoryFast -Path (Join-Path $_.FullName "cache2") -Simulate:$DryRun
+            Clear-DirectoryFast -Path (Join-Path $_.FullName "startupCache") -Simulate:$DryRun
+        }
+    }
+
+    # 3. LIMPIEZA DE DESCARGAS DEL PERFIL (en $env:SystemDrive)
+    Clear-DirectoryFast -Path (Join-Path $p "Downloads") -Simulate:$DryRun
+}
+
+# Descargas publicas en la unidad del sistema operativo
+Clear-DirectoryFast -Path (Join-Path $env:SystemDrive "Users\Public\Downloads") -Simulate:$DryRun
+
+$swTotal.Stop()
+Write-Log ("=== Limpieza finalizada en {0:N2} segundos ===" -f $swTotal.Elapsed.TotalSeconds)
+Invoke-LogRotation -KeepCount $config.LogRetentionCount

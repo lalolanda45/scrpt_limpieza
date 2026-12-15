@@ -1,0 +1,44 @@
+# Bases de datos y volcados
+*.sql
+*.sql.gz
+*.sqlite
+*.sqlite3
+*.db
+*.dump
+backup/
+backups/
+dumps/
+!database/schema.example.sql
+
+# Secretos, credenciales y certificados
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+*.pfx
+credentials.json
+token.json
+secrets.*
+
+# Archivos de usuario, logs, caché y dependencias
+uploads/*
+!uploads/.gitkeep
+storage/*
+logs/*
+!logs/.gitkeep
+vendor/
+node_modules/
+__pycache__/
+.venv/
+*.log
+.DS_Store
+Thumbs.db
+
+# Artefactos de ejecución y empaquetado local de este proyecto
+baseline.json
+baseline.json.new
+installation.json
+*.backup
+ShutdownCleanup.zip

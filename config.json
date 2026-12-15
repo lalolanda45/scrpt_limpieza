@@ -1,0 +1,31 @@
+{
+  "UninstallTimeoutSeconds": 45,
+  "MaxGPOScriptWaitSeconds": 180,
+  "WaitToKillServiceTimeoutMs": 10000,
+  "CleanPrefetch": false,
+  "CleanAppxPackages": true,
+  "LogRetentionCount": 20,
+  "WhitelistPublishers": [
+    "Microsoft Corporation",
+    "Microsoft",
+    "Google LLC",
+    "Mozilla",
+    "Brave Software, Inc."
+  ],
+  "WhitelistNamePatterns": [
+    "^Microsoft Edge.*",
+    "^Microsoft Visual C\\+\\+.*",
+    "^Microsoft \\.NET.*",
+    "^Windows.*",
+    "^Update for.*",
+    "^Security Update.*",
+    "^Google Chrome$"
+  ],
+  "ExcludedProfileFolders": [
+    "All Users",
+    "Default",
+    "Default User",
+    "Public",
+    "defaultuser0"
+  ]
+}

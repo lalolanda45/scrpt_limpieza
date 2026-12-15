@@ -1,0 +1,120 @@
+#Requires -RunAsAdministrator
+<#
+.SYNOPSIS
+    Instala y registra ShutdownCleaner como Script de Apagado de GPO Local.
+.DESCRIPTION
+    1. Copia los archivos a C:\ProgramData\ShutdownCleaner y restringe permisos NTFS.
+    2. Genera la linea base inicial (baseline.json) ejecutando New-Baseline.ps1.
+    3. Registra Invoke-ShutdownCleanup.ps1 como Script de Apagado de Directiva de Grupo Local
+       (scripts.ini + claves de Registro de Group Policy\Scripts\Shutdown y State).
+    4. Desactiva Fast Startup (HiberbootEnabled=0) y ajusta MaxGPOScriptWait y WaitToKillServiceTimeout.
+#>
+[CmdletBinding()]
+param(
+    [string]$InstallDir = (Join-Path $env:ProgramData "ShutdownCleaner")
+)
+
+Set-StrictMode -Version Latest
+$ErrorActionPreference = "Stop"
+
+Write-Host "=== Instalando ShutdownCleaner en $InstallDir ===" -ForegroundColor Cyan
+
+# 1. Crear carpeta protegida y copiar archivos
+if (-not (Test-Path $InstallDir)) {
+    New-Item -Path $InstallDir -ItemType Directory -Force | Out-Null
+}
+New-Item -Path (Join-Path $InstallDir "logs") -ItemType Directory -Force | Out-Null
+
+$filesToCopy = @("config.json", "New-Baseline.ps1", "Invoke-ShutdownCleanup.ps1")
+foreach ($file in $filesToCopy) {
+    $src = Join-Path $PSScriptRoot $file
+    if (-not (Test-Path $src)) {
+        throw "No se encontro el archivo requerido: $src"
+    }
+    Copy-Item -Path $src -Destination (Join-Path $InstallDir $file) -Force
+}
+
+# Restringir permisos NTFS: solo SYSTEM y Administradores pueden escribir
+$acl = Get-Acl -Path $InstallDir
+$acl.SetAccessRuleProtection($true, $false)
+$adminRule  = New-Object System.Security.AccessControl.FileSystemAccessRule("BUILTIN\Administrators", "FullControl", "ContainerInherit,ObjectInherit", "None", "Allow")
+$systemRule = New-Object System.Security.AccessControl.FileSystemAccessRule("NT AUTHORITY\SYSTEM", "FullControl", "ContainerInherit,ObjectInherit", "None", "Allow")
+$acl.SetAccessRule($adminRule)
+$acl.SetAccessRule($systemRule)
+Set-Acl -Path $InstallDir -AclObject $acl
+Write-Host "[OK] Archivos copiados y permisos NTFS aplicados." -ForegroundColor Green
+
+# Leer configuracion
+$config = Get-Content -Path (Join-Path $InstallDir "config.json") -Raw -Encoding UTF8 | ConvertFrom-Json
+$maxGpoWait = if ($config.MaxGPOScriptWaitSeconds) { [int]$config.MaxGPOScriptWaitSeconds } else { 180 }
+$waitToKill = if ($config.WaitToKillServiceTimeoutMs) { [string]$config.WaitToKillServiceTimeoutMs } else { "10000" }
+
+# 2. Generar linea base inicial
+& (Join-Path $InstallDir "New-Baseline.ps1") `
+    -OutputPath (Join-Path $InstallDir "baseline.json") `
+    -ConfigPath (Join-Path $InstallDir "config.json")
+
+# 3. Registrar Script de Apagado en Directiva de Grupo Local (GPO)
+$scriptExe  = "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe"
+$scriptArgs = "-NoProfile -NonInteractive -ExecutionPolicy Bypass -File `"$InstallDir\Invoke-ShutdownCleanup.ps1`""
+
+$gpoScriptsDir = Join-Path $env:SystemRoot "System32\GroupPolicy\Machine\Scripts"
+$gpoShutdownDir = Join-Path $gpoScriptsDir "Shutdown"
+if (-not (Test-Path $gpoShutdownDir)) {
+    New-Item -Path $gpoShutdownDir -ItemType Directory -Force | Out-Null
+}
+
+# Actualizar scripts.ini (formato Unicode/UTF-16LE requerido por Windows)
+$scriptsIniPath = Join-Path $gpoScriptsDir "scripts.ini"
+$iniContent = @"
+[Shutdown]
+0CmdLine=$scriptExe
+0Parameters=$scriptArgs
+"@
+Set-Content -Path $scriptsIniPath -Value $iniContent -Encoding Unicode
+
+# Registrar en ambas ramas del Registro de GPO (Configuracion y Estado)
+$gpoRegRoots = @(
+    "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Group Policy\Scripts\Shutdown\0",
+    "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Group Policy\State\Machine\Scripts\Shutdown\0"
+)
+
+foreach ($root in $gpoRegRoots) {
+    if (-not (Test-Path $root)) { New-Item -Path $root -Force | Out-Null }
+    Set-ItemProperty -Path $root -Name "GPO-ID"          -Value "LocalGPO" -Type String
+    Set-ItemProperty -Path $root -Name "SOM-ID"          -Value "Local" -Type String
+    Set-ItemProperty -Path $root -Name "FileSysPath"     -Value "$env:SystemRoot\System32\GroupPolicy\Machine" -Type String
+    Set-ItemProperty -Path $root -Name "DisplayName"     -Value "Local Group Policy" -Type String
+    Set-ItemProperty -Path $root -Name "GPOName"         -Value "Local Group Policy" -Type String
+    Set-ItemProperty -Path $root -Name "PSScriptOrder"   -Value 1 -Type DWord
+
+    $slot0 = Join-Path $root "0"
+    if (-not (Test-Path $slot0)) { New-Item -Path $slot0 -Force | Out-Null }
+    Set-ItemProperty -Path $slot0 -Name "Script"         -Value $scriptExe -Type String
+    Set-ItemProperty -Path $slot0 -Name "Parameters"     -Value $scriptArgs -Type String
+    Set-ItemProperty -Path $slot0 -Name "IsPowershell"   -Value 0 -Type DWord
+    Set-ItemProperty -Path $slot0 -Name "ExecTime"       -Value ([byte[]](0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0)) -Type Binary
+}
+Write-Host "[OK] Script de apagado registrado en Directiva de Grupo Local (GPO)." -ForegroundColor Green
+
+# 4. Ajustes del sistema para ejecucion confiable al apagar
+# Desactivar Fast Startup (HiberbootEnabled = 0)
+$powerKey = "HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager\Power"
+if (Test-Path $powerKey) {
+    Set-ItemProperty -Path $powerKey -Name "HiberbootEnabled" -Value 0 -Type DWord
+    Write-Host "[OK] Fast Startup (HiberbootEnabled) desactivado para garantizar ejecucion en apagado." -ForegroundColor Green
+}
+
+# Configurar tiempo maximo para scripts de GPO (MaxGPOScriptWait)
+$sysPolKey = "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System"
+if (-not (Test-Path $sysPolKey)) { New-Item -Path $sysPolKey -Force | Out-Null }
+Set-ItemProperty -Path $sysPolKey -Name "MaxGPOScriptWait" -Value $maxGpoWait -Type DWord
+
+# Configurar WaitToKillServiceTimeout
+$ctrlKey = "HKLM:\SYSTEM\CurrentControlSet\Control"
+Set-ItemProperty -Path $ctrlKey -Name "WaitToKillServiceTimeout" -Value $waitToKill -Type String
+Write-Host "[OK] Timeouts ajustados (MaxGPOScriptWait=${maxGpoWait}s, WaitToKillServiceTimeout=${waitToKill}ms)." -ForegroundColor Green
+
+Write-Host ""
+Write-Host "Instalacion completada. Para probar sin borrar ni desinstalar nada, ejecuta:" -ForegroundColor Yellow
+Write-Host "  powershell -ExecutionPolicy Bypass -File `"$InstallDir\Invoke-ShutdownCleanup.ps1`" -DryRun" -ForegroundColor White

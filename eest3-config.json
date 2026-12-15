@@ -1,0 +1,21 @@
+{
+  "SchoolName": "EEST N°3",
+  "TimeZoneId": "Argentina Standard Time",
+  "PowerPlan": "HighPerformance",
+  "WingetPackages": [
+    "7zip.7zip",
+    "Google.Chrome",
+    "Notepad++.Notepad++",
+    "VideoLAN.VLC"
+  ],
+  "OpenSSH": {
+    "Enabled": true,
+    "FirewallPort": 22
+  },
+  "Network": {
+    "DnsServers": [
+      "1.1.1.1",
+      "8.8.8.8"
+    ]
+  }
+}

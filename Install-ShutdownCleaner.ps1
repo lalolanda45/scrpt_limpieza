@@ -34,11 +34,13 @@ foreach ($file in $filesToCopy) {
     Copy-Item -Path $src -Destination (Join-Path $InstallDir $file) -Force
 }
 
-# Restringir permisos NTFS: solo SYSTEM y Administradores pueden escribir
+# Restringir permisos NTFS usando SIDs universales (independiente del idioma de Windows)
 $acl = Get-Acl -Path $InstallDir
 $acl.SetAccessRuleProtection($true, $false)
-$adminRule  = New-Object System.Security.AccessControl.FileSystemAccessRule("BUILTIN\Administrators", "FullControl", "ContainerInherit,ObjectInherit", "None", "Allow")
-$systemRule = New-Object System.Security.AccessControl.FileSystemAccessRule("NT AUTHORITY\SYSTEM", "FullControl", "ContainerInherit,ObjectInherit", "None", "Allow")
+$adminSid   = New-Object System.Security.Principal.SecurityIdentifier("S-1-5-32-544")
+$systemSid  = New-Object System.Security.Principal.SecurityIdentifier("S-1-5-18")
+$adminRule  = New-Object System.Security.AccessControl.FileSystemAccessRule($adminSid, "FullControl", "ContainerInherit,ObjectInherit", "None", "Allow")
+$systemRule = New-Object System.Security.AccessControl.FileSystemAccessRule($systemSid, "FullControl", "ContainerInherit,ObjectInherit", "None", "Allow")
 $acl.SetAccessRule($adminRule)
 $acl.SetAccessRule($systemRule)
 Set-Acl -Path $InstallDir -AclObject $acl

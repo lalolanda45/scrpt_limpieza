@@ -33,5 +33,8 @@ if (Get-LocalUser -Name $username -ErrorAction SilentlyContinue) {
 
 $secPass = Read-Host "Contrasena para '$username'" -AsSecureString
 New-LocalUser -Name $username -Password $secPass -Description "Usuario estandar EEST N°3" -PasswordNeverExpires | Out-Null
-Add-LocalGroupMember -Group "Users" -Member $username -ErrorAction SilentlyContinue
+$usersGroup = Get-LocalGroup -SID "S-1-5-32-545" -ErrorAction SilentlyContinue
+if ($usersGroup) {
+    Add-LocalGroupMember -Group $usersGroup -Member $username -ErrorAction SilentlyContinue
+}
 Write-Host "[OK] Usuario estandar '$username' creado correctamente." -ForegroundColor Green

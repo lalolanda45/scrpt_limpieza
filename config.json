@@ -4,6 +4,8 @@
   "WaitToKillServiceTimeoutMs": 10000,
   "CleanPrefetch": false,
   "CleanAppxPackages": true,
+  "ResetWallpaper": true,
+  "DefaultWallpaperPath": "",
   "LogRetentionCount": 20,
   "WhitelistPublishers": [
     "Microsoft Corporation",

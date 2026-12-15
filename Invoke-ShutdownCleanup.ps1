@@ -55,6 +55,8 @@ function Get-Config {
         UninstallTimeoutSeconds    = 45
         CleanPrefetch              = $false
         CleanAppxPackages          = $true
+        ResetWallpaper             = $true
+        DefaultWallpaperPath       = ""
         LogRetentionCount          = 20
         WhitelistPublishers        = @("Microsoft Corporation", "Microsoft")
         WhitelistNamePatterns      = @("^Microsoft Edge.*", "^Microsoft Visual C\+\+.*", "^Windows.*")
@@ -284,6 +286,105 @@ function Clear-DirectoryFast {
     }
 }
 
+function Resolve-DefaultWallpaper {
+    param([string]$ConfiguredPath)
+
+    if (-not [string]::IsNullOrWhiteSpace($ConfiguredPath) -and (Test-Path -LiteralPath $ConfiguredPath)) {
+        return $ConfiguredPath
+    }
+
+    $candidates = @(
+        (Join-Path $env:SystemRoot "Web\Wallpaper\Windows\img0.jpg"),
+        (Join-Path $env:SystemRoot "Web\Wallpaper\Windows\img19.jpg")
+    )
+    foreach ($c in $candidates) {
+        if (Test-Path -LiteralPath $c) { return $c }
+    }
+
+    $winWallDir = Join-Path $env:SystemRoot "Web\Wallpaper\Windows"
+    if (Test-Path -LiteralPath $winWallDir) {
+        $first = Get-ChildItem -LiteralPath $winWallDir -Filter "*.jpg" -File -ErrorAction SilentlyContinue | Select-Object -First 1
+        if ($first) { return $first.FullName }
+    }
+    return $null
+}
+
+function Reset-DesktopWallpaperForProfile {
+    param(
+        [string]$ProfileName,
+        [string]$ProfilePath,
+        [string]$Sid,
+        [string]$WallpaperPath,
+        [switch]$Simulate
+    )
+
+    if ($Simulate) {
+        Write-Log "Simulacion fondo de escritorio: restablecer '$ProfileName' -> '$WallpaperPath'" "DRYRUN"
+        return
+    }
+
+    $hiveRoot = $null
+    $mountedTemp = $false
+    $tempHiveName = $null
+
+    if ($Sid -and (Test-Path "Registry::HKEY_USERS\$Sid")) {
+        $hiveRoot = "Registry::HKEY_USERS\$Sid"
+    } else {
+        $ntUserDat = Join-Path $ProfilePath "NTUSER.DAT"
+        if (Test-Path -LiteralPath $ntUserDat) {
+            $tempHiveName = "SC_WP_$($ProfileName -replace '[^a-zA-Z0-9]', '_')"
+            $null = & reg.exe load "HKU\$tempHiveName" $ntUserDat 2>&1
+            if ($LASTEXITCODE -eq 0) {
+                $mountedTemp = $true
+                $hiveRoot = "Registry::HKEY_USERS\$tempHiveName"
+            } else {
+                Write-Log "No se pudo montar NTUSER.DAT para restablecer fondo de '$ProfileName'." "WARN"
+                return
+            }
+        } else {
+            return
+        }
+    }
+
+    try {
+        # 1. Restablecer claves de fondo de escritorio en Control Panel\Desktop
+        $desktopKey = Join-Path $hiveRoot "Control Panel\Desktop"
+        if (-not (Test-Path $desktopKey)) { New-Item -Path $desktopKey -Force | Out-Null }
+        Set-ItemProperty -Path $desktopKey -Name "WallPaper"      -Value $WallpaperPath -Type String -Force
+        Set-ItemProperty -Path $desktopKey -Name "WallpaperStyle" -Value "10"           -Type String -Force
+        Set-ItemProperty -Path $desktopKey -Name "TileWallpaper"  -Value "0"            -Type String -Force
+        Remove-ItemProperty -Path $desktopKey -Name "TranscodedImageCache" -ErrorAction SilentlyContinue
+        Remove-ItemProperty -Path $desktopKey -Name "TranscodedImageCount" -ErrorAction SilentlyContinue
+
+        # 2. Restablecer tipo de fondo a Imagen (BackgroundType = 0) en Explorer\Wallpapers
+        $wpExplorerKey = Join-Path $hiveRoot "Software\Microsoft\Windows\CurrentVersion\Explorer\Wallpapers"
+        if (-not (Test-Path $wpExplorerKey)) { New-Item -Path $wpExplorerKey -Force | Out-Null }
+        Set-ItemProperty -Path $wpExplorerKey -Name "BackgroundType" -Value 0 -Type DWord -Force
+
+        # 3. Limpiar cache visual de temas para forzar recarga en el proximo inicio de sesion
+        $themesDir = Join-Path $ProfilePath "AppData\Roaming\Microsoft\Windows\Themes"
+        $transcoded = Join-Path $themesDir "TranscodedWallpaper"
+        if (Test-Path -LiteralPath $transcoded) {
+            Remove-Item -LiteralPath $transcoded -Force -ErrorAction SilentlyContinue
+        }
+        $cachedFilesDir = Join-Path $themesDir "CachedFiles"
+        if (Test-Path -LiteralPath $cachedFilesDir) {
+            Clear-DirectoryFast -Path $cachedFilesDir
+        }
+
+        Write-Log "Fondo de escritorio restablecido para '$ProfileName' -> '$WallpaperPath'"
+    } catch {
+        Write-Log "Error restableciendo fondo de '$ProfileName': $($_.Exception.Message)" "WARN"
+    } finally {
+        if ($mountedTemp -and $tempHiveName) {
+            [gc]::Collect()
+            [gc]::WaitForPendingFinalizers()
+            Start-Sleep -Milliseconds 150
+            $null = & reg.exe unload "HKU\$tempHiveName" 2>&1
+        }
+    }
+}
+
 # ==============================================================================
 # INICIO DE EJECUCION
 # ==============================================================================
@@ -409,6 +510,28 @@ foreach ($prof in $userProfiles) {
 
 # Descargas publicas en la unidad del sistema operativo
 Clear-DirectoryFast -Path (Join-Path $env:SystemDrive "Users\Public\Downloads") -Simulate:$DryRun
+
+# 4. RESTABLECER FONDO DE ESCRITORIO PREDETERMINADO DE WINDOWS
+$resetWpEnabled = if ($config.PSObject.Properties["ResetWallpaper"]) { [bool]$config.ResetWallpaper } else { $true }
+if ($resetWpEnabled) {
+    $configuredWp = if ($config.PSObject.Properties["DefaultWallpaperPath"]) { [string]$config.DefaultWallpaperPath } else { "" }
+    $defaultWp = Resolve-DefaultWallpaper -ConfiguredPath $configuredWp
+    if ($defaultWp) {
+        Write-Log "Iniciando restablecimiento de fondo de escritorio ($defaultWp)..."
+        $profileSids = @{}
+        Get-ChildItem -Path "HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList" -ErrorAction SilentlyContinue | ForEach-Object {
+            $sid = $_.PSChildName
+            $imgPath = (Get-ItemProperty -Path $_.PSPath -Name "ProfileImagePath" -ErrorAction SilentlyContinue).ProfileImagePath
+            if ($imgPath) { $profileSids[$imgPath.TrimEnd('\').ToLowerInvariant()] = $sid }
+        }
+        foreach ($prof in $userProfiles) {
+            $sid = $profileSids[$prof.FullName.TrimEnd('\').ToLowerInvariant()]
+            Reset-DesktopWallpaperForProfile -ProfileName $prof.Name -ProfilePath $prof.FullName -Sid $sid -WallpaperPath $defaultWp -Simulate:$DryRun
+        }
+    } else {
+        Write-Log "No se encontro imagen de fondo predeterminada de Windows en '$env:SystemRoot\Web\Wallpaper\Windows'." "WARN"
+    }
+}
 
 $swTotal.Stop()
 Write-Log ("=== Limpieza finalizada en {0:N2} segundos ===" -f $swTotal.Elapsed.TotalSeconds)

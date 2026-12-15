@@ -55,6 +55,7 @@ function Get-Config {
         UninstallTimeoutSeconds    = 45
         CleanPrefetch              = $false
         CleanAppxPackages          = $true
+        CleanRecycleBin            = $true
         ResetWallpaper             = $true
         DefaultWallpaperPath       = ""
         LogRetentionCount          = 20
@@ -510,6 +511,23 @@ foreach ($prof in $userProfiles) {
 
 # Descargas publicas en la unidad del sistema operativo
 Clear-DirectoryFast -Path (Join-Path $env:SystemDrive "Users\Public\Downloads") -Simulate:$DryRun
+
+# 3.5. VACIAR PAPELERA DE RECICLAJE DE TODOS LOS USUARIOS (unidad del SO)
+$cleanRecycle = if ($config.PSObject.Properties["CleanRecycleBin"]) { [bool]$config.CleanRecycleBin } else { $true }
+if ($cleanRecycle) {
+    $recycleRoot = Join-Path $env:SystemDrive '$Recycle.Bin'
+    if (Test-Path -LiteralPath $recycleRoot) {
+        Write-Log "Vaciando Papelera de reciclaje en '$recycleRoot'..."
+        Get-ChildItem -LiteralPath $recycleRoot -Directory -Force -ErrorAction SilentlyContinue | ForEach-Object {
+            Clear-DirectoryFast -Path $_.FullName -Simulate:$DryRun
+        }
+    }
+    if (-not $DryRun -and (Get-Command Clear-RecycleBin -ErrorAction SilentlyContinue)) {
+        try {
+            Clear-RecycleBin -DriveLetter ($env:SystemDrive.TrimEnd(':')) -Force -ErrorAction SilentlyContinue
+        } catch {}
+    }
+}
 
 # 4. RESTABLECER FONDO DE ESCRITORIO PREDETERMINADO DE WINDOWS
 $resetWpEnabled = if ($config.PSObject.Properties["ResetWallpaper"]) { [bool]$config.ResetWallpaper } else { $true }

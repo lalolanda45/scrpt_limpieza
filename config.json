@@ -4,6 +4,7 @@
   "WaitToKillServiceTimeoutMs": 10000,
   "CleanPrefetch": false,
   "CleanAppxPackages": true,
+  "CleanRecycleBin": true,
   "ResetWallpaper": true,
   "DefaultWallpaperPath": "",
   "LogRetentionCount": 20,

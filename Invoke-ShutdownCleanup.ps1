@@ -66,6 +66,8 @@ function Get-Config {
         CleanPrefetch              = $false
         CleanAppxPackages          = $true
         CleanRecycleBin            = $true
+        CleanChromeSessions        = $true
+        CleanNewDesktopItems       = $true
         ResetWallpaper             = $true
         DefaultWallpaperPath       = ""
         LogRetentionCount          = 20
@@ -506,6 +508,41 @@ foreach ($prof in $userProfiles) {
         }
     }
 
+    # Cerrar sesiones abiertas de Google Chrome (cookies, sesiones, pestanas y tokens de inicio)
+    $cleanChrome = if ($config.PSObject.Properties["CleanChromeSessions"]) { [bool]$config.CleanChromeSessions } else { $true }
+    if ($cleanChrome) {
+        $chromeUserData = Join-Path $p "AppData\Local\Google\Chrome\User Data"
+        if (Test-Path -LiteralPath $chromeUserData) {
+            if (-not $DryRun) {
+                Get-Process -Name "chrome" -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+            }
+            $chromeProfiles = Get-ChildItem -LiteralPath $chromeUserData -Directory -ErrorAction SilentlyContinue |
+                Where-Object { $_.Name -eq "Default" -or $_.Name -like "Profile *" }
+            foreach ($cp in $chromeProfiles) {
+                foreach ($relDir in @("Sessions", "Session Storage", "Local Storage")) {
+                    Clear-DirectoryFast -Path (Join-Path $cp.FullName $relDir) -Simulate:$DryRun
+                }
+                foreach ($relFile in @(
+                    "Network\Cookies", "Network\Cookies-journal",
+                    "Cookies", "Cookies-journal",
+                    "Login Data", "Login Data-journal",
+                    "Login Data For Account", "Login Data For Account-journal",
+                    "Web Data", "Web Data-journal",
+                    "Current Session", "Current Tabs", "Last Session", "Last Tabs"
+                )) {
+                    $targetFile = Join-Path $cp.FullName $relFile
+                    if (Test-Path -LiteralPath $targetFile) {
+                        if ($DryRun) {
+                            Write-Log "Simulacion sesion Chrome: eliminar '$targetFile'" "DRYRUN"
+                        } else {
+                            Remove-Item -LiteralPath $targetFile -Force -ErrorAction SilentlyContinue
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     # Cache de Firefox
     $ffProfilesRoot = Join-Path $p "AppData\Local\Mozilla\Firefox\Profiles"
     if (Test-Path $ffProfilesRoot) {
@@ -536,6 +573,50 @@ if ($cleanRecycle) {
         try {
             Clear-RecycleBin -DriveLetter ($env:SystemDrive.TrimEnd(':')) -Force -ErrorAction SilentlyContinue
         } catch {}
+    }
+}
+
+# 3.6. ELIMINAR ARCHIVOS Y CARPETAS NUEVOS DEL ESCRITORIO (respecto a baseline.json)
+$cleanDesktop = if ($config.PSObject.Properties["CleanNewDesktopItems"]) { [bool]$config.CleanNewDesktopItems } else { $true }
+if ($cleanDesktop -and (Test-Path -LiteralPath $baselinePath)) {
+    try {
+        $baseObj = Get-Content -LiteralPath $baselinePath -Raw -Encoding UTF8 | ConvertFrom-Json
+        if ($baseObj.PSObject.Properties["DesktopItems"]) {
+            $baseDesktopSet = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+            foreach ($item in $baseObj.DesktopItems) { $null = $baseDesktopSet.Add([string]$item) }
+
+            $desktopDirs = New-Object System.Collections.Generic.List[string]
+            foreach ($prof in $userProfiles) { $desktopDirs.Add((Join-Path $prof.FullName "Desktop")) }
+            $desktopDirs.Add((Join-Path $env:SystemDrive "Users\Public\Desktop"))
+
+            foreach ($dDir in $desktopDirs) {
+                if (-not (Test-Path -LiteralPath $dDir)) { continue }
+                Get-ChildItem -LiteralPath $dDir -Force -ErrorAction SilentlyContinue | ForEach-Object {
+                    if ($_.Name -ieq "desktop.ini") { return }
+                    if (-not $baseDesktopSet.Contains($_.FullName)) {
+                        if ($DryRun) {
+                            Write-Log "Simulacion Escritorio: eliminar nuevo elemento '$($_.FullName)'" "DRYRUN"
+                        } else {
+                            Write-Log "Eliminando elemento nuevo del Escritorio: $($_.FullName)"
+                            try {
+                                if ($_.PSIsContainer) {
+                                    Remove-Item -LiteralPath $_.FullName -Recurse -Force -ErrorAction Stop
+                                } else {
+                                    [System.IO.File]::SetAttributes($_.FullName, [System.IO.FileAttributes]::Normal)
+                                    Remove-Item -LiteralPath $_.FullName -Force -ErrorAction Stop
+                                }
+                            } catch {
+                                $null = & cmd.exe /c "rmdir /s /q `"$($_.FullName)`"" 2>&1
+                            }
+                        }
+                    }
+                }
+            }
+        } else {
+            Write-Log "baseline.json no contiene DesktopItems. Ejecute New-Baseline.ps1 para activar limpieza de Escritorio." "WARN"
+        }
+    } catch {
+        Write-Log "Error en limpieza de Escritorio: $($_.Exception.Message)" "WARN"
     }
 }
 

@@ -5,6 +5,8 @@
   "CleanPrefetch": false,
   "CleanAppxPackages": true,
   "CleanRecycleBin": true,
+  "CleanChromeSessions": true,
+  "CleanNewDesktopItems": true,
   "ResetWallpaper": true,
   "DefaultWallpaperPath": "",
   "LogRetentionCount": 20,

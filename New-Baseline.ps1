@@ -156,12 +156,31 @@ try {
     Write-Warning "No se pudieron enumerar paquetes Appx: $($_.Exception.Message)"
 }
 
+$desktopItems = New-Object System.Collections.Generic.List[string]
+$usersRoot = Join-Path $env:SystemDrive "Users"
+if (Test-Path -LiteralPath $usersRoot) {
+    $desktopDirs = New-Object System.Collections.Generic.List[string]
+    Get-ChildItem -LiteralPath $usersRoot -Directory -ErrorAction SilentlyContinue |
+        Where-Object { $config.ExcludedProfileFolders -notcontains $_.Name } |
+        ForEach-Object { $desktopDirs.Add((Join-Path $_.FullName "Desktop")) }
+    $desktopDirs.Add((Join-Path $usersRoot "Public\Desktop"))
+
+    foreach ($dDir in $desktopDirs) {
+        if (Test-Path -LiteralPath $dDir) {
+            Get-ChildItem -LiteralPath $dDir -Force -ErrorAction SilentlyContinue | ForEach-Object {
+                $desktopItems.Add($_.FullName)
+            }
+        }
+    }
+}
+
 $baseline = [pscustomobject]@{
-    GeneratedAt = (Get-Date).ToString("o")
-    Computer    = $env:COMPUTERNAME
-    SystemDrive = $env:SystemDrive
-    Win32       = $win32
-    AppxNames   = $appxNames
+    GeneratedAt  = (Get-Date).ToString("o")
+    Computer     = $env:COMPUTERNAME
+    SystemDrive  = $env:SystemDrive
+    Win32        = $win32
+    AppxNames    = $appxNames
+    DesktopItems = @($desktopItems)
 }
 
 $outDir = Split-Path -Path $OutputPath -Parent
@@ -170,4 +189,4 @@ if ($outDir -and -not (Test-Path $outDir)) {
 }
 
 $baseline | ConvertTo-Json -Depth 5 | Set-Content -Path $OutputPath -Encoding UTF8
-Write-Host "[ShutdownCleaner] Linea base guardada en: $OutputPath ($($win32.Count) apps Win32, $($appxNames.Count) paquetes Appx)." -ForegroundColor Green
+Write-Host "[ShutdownCleaner] Linea base guardada en: $OutputPath ($($win32.Count) apps Win32, $($appxNames.Count) paquetes Appx, $($desktopItems.Count) elementos de Escritorio)." -ForegroundColor Green

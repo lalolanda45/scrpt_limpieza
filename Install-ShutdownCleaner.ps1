@@ -75,6 +75,35 @@ $iniContent = @"
 "@
 Set-Content -Path $scriptsIniPath -Value $iniContent -Encoding Unicode
 
+# Actualizar gpt.ini (requerido para que Windows procese scripts.ini al apagar)
+$gptIniPath = Join-Path $env:SystemRoot "System32\GroupPolicy\gpt.ini"
+$cseGuidPair = "[{42B5FAAE-6536-11D2-AE5A-0000F87571E3}{40B6664F-4972-11D1-A7CA-0000F87571E3}]"
+$version = 1
+$extNames = $cseGuidPair
+if (Test-Path -LiteralPath $gptIniPath) {
+    $gptLines = Get-Content -LiteralPath $gptIniPath -ErrorAction SilentlyContinue
+    foreach ($line in $gptLines) {
+        if ($line -match '^\s*Version\s*=\s*(\d+)') {
+            $curVer = [int64]$Matches[1]
+            $version = ($curVer -band 0xFFFF0000) -bor (($curVer + 1) -band 0xFFFF)
+        }
+        if ($line -match '^\s*gPCMachineExtensionNames\s*=\s*(.+)$') {
+            $existingExt = $Matches[1].Trim()
+            if ($existingExt -notlike "*42B5FAAE-6536-11D2-AE5A-0000F87571E3*") {
+                $extNames = "$existingExt$cseGuidPair"
+            } else {
+                $extNames = $existingExt
+            }
+        }
+    }
+}
+$gptContent = @"
+[General]
+gPCMachineExtensionNames=$extNames
+Version=$version
+"@
+Set-Content -Path $gptIniPath -Value $gptContent -Encoding ASCII
+
 # Registrar en ambas ramas del Registro de GPO (Configuracion y Estado)
 $gpoRegRoots = @(
     "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Group Policy\Scripts\Shutdown\0",
@@ -116,6 +145,10 @@ Set-ItemProperty -Path $sysPolKey -Name "MaxGPOScriptWait" -Value $maxGpoWait -T
 $ctrlKey = "HKLM:\SYSTEM\CurrentControlSet\Control"
 Set-ItemProperty -Path $ctrlKey -Name "WaitToKillServiceTimeout" -Value $waitToKill -Type String
 Write-Host "[OK] Timeouts ajustados (MaxGPOScriptWait=${maxGpoWait}s, WaitToKillServiceTimeout=${waitToKill}ms)." -ForegroundColor Green
+
+# Forzar actualizacion de directiva local de equipo
+$null = & gpupdate.exe /target:computer /force /wait:15 2>&1
+Write-Host "[OK] Directiva de grupo local actualizada (gpupdate)." -ForegroundColor Green
 
 Write-Host ""
 Write-Host "Instalacion completada. Para probar sin borrar ni desinstalar nada, ejecuta:" -ForegroundColor Yellow

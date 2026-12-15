@@ -10,12 +10,22 @@
 #>
 [CmdletBinding()]
 param(
-    [string]$BaseDir = $PSScriptRoot,
+    [string]$BaseDir = "",
     [switch]$DryRun
 )
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = "Continue"
+
+if ([string]::IsNullOrWhiteSpace($BaseDir)) {
+    $BaseDir = if (-not [string]::IsNullOrWhiteSpace($PSScriptRoot)) {
+        $PSScriptRoot
+    } elseif ($MyInvocation.MyCommand.Path) {
+        Split-Path -Parent $MyInvocation.MyCommand.Path
+    } else {
+        Join-Path $env:ProgramData "ShutdownCleaner"
+    }
+}
 
 $swTotal      = [System.Diagnostics.Stopwatch]::StartNew()
 $configPath   = Join-Path $BaseDir "config.json"

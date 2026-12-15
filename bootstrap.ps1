@@ -1,13 +1,6 @@
-﻿<#
-.SYNOPSIS
-    Descarga la ultima version de EEST N°3 desde GitHub (sin requerir Git)
-    y ejecuta el asistente interactivo Asistente-EEST3.ps1.
-.EXAMPLE
-    irm https://raw.githubusercontent.com/lalolanda45/scrpt_limpieza/main/bootstrap.ps1 | iex
-#>
+﻿# Bootstrap EEST N3 - Descarga y ejecuta Asistente-EEST3.ps1 desde GitHub
 $ErrorActionPreference = "Stop"
 
-# Verificar privilegios de Administrador
 $isAdmin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
 if (-not $isAdmin) {
     throw "Ejecute Windows PowerShell como Administrador antes de correr este comando."
@@ -40,7 +33,6 @@ if (-not (Test-Path -LiteralPath $installDir)) {
 }
 Copy-Item -Path (Join-Path $extractedRoot "*") -Destination $installDir -Recurse -Force
 
-# Limpiar temporales de descarga
 Remove-Item -LiteralPath $tempZip -Force -ErrorAction SilentlyContinue
 Remove-Item -LiteralPath $tempExt -Recurse -Force -ErrorAction SilentlyContinue
 

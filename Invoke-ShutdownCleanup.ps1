@@ -642,6 +642,15 @@ if ($resetWpEnabled) {
     }
 }
 
+# Marcar apagado limpio eliminando la bandera de sesion activa
+if (-not $DryRun) {
+    $dirtyFlag = Join-Path $BaseDir "session.dirty"
+    if (Test-Path -LiteralPath $dirtyFlag) {
+        Remove-Item -LiteralPath $dirtyFlag -Force -ErrorAction SilentlyContinue
+        Write-Log "Bandera session.dirty eliminada (apagado limpio confirmado)."
+    }
+}
+
 $swTotal.Stop()
 Write-Log ("=== Limpieza finalizada en {0:N2} segundos ===" -f $swTotal.Elapsed.TotalSeconds)
 Invoke-LogRotation -KeepCount $config.LogRetentionCount

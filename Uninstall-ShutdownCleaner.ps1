@@ -14,10 +14,12 @@ $ErrorActionPreference = "Continue"
 
 Write-Host "=== Desinstalando ShutdownCleaner ===" -ForegroundColor Cyan
 
-# 1. Eliminar claves de Registro de GPO Shutdown
+# 1. Eliminar claves de Registro de GPO Startup y Shutdown
 $gpoRegRoots = @(
     "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Group Policy\Scripts\Shutdown\0",
-    "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Group Policy\State\Machine\Scripts\Shutdown\0"
+    "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Group Policy\State\Machine\Scripts\Shutdown\0",
+    "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Group Policy\Scripts\Startup\0",
+    "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Group Policy\State\Machine\Scripts\Startup\0"
 )
 foreach ($root in $gpoRegRoots) {
     if (Test-Path $root) {

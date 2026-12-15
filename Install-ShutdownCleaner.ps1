@@ -25,7 +25,7 @@ if (-not (Test-Path $InstallDir)) {
 }
 New-Item -Path (Join-Path $InstallDir "logs") -ItemType Directory -Force | Out-Null
 
-$filesToCopy = @("config.json", "New-Baseline.ps1", "Invoke-ShutdownCleanup.ps1")
+$filesToCopy = @("config.json", "New-Baseline.ps1", "Invoke-ShutdownCleanup.ps1", "Invoke-StartupRecovery.ps1")
 foreach ($file in $filesToCopy) {
     $src = Join-Path $PSScriptRoot $file
     if (-not (Test-Path $src)) {
@@ -56,22 +56,26 @@ $waitToKill = if ($config.WaitToKillServiceTimeoutMs) { [string]$config.WaitToKi
     -OutputPath (Join-Path $InstallDir "baseline.json") `
     -ConfigPath (Join-Path $InstallDir "config.json")
 
-# 3. Registrar Script de Apagado en Directiva de Grupo Local (GPO)
-$scriptExe  = "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe"
-$scriptArgs = "-NoProfile -NonInteractive -ExecutionPolicy Bypass -File `"$InstallDir\Invoke-ShutdownCleanup.ps1`""
+# 3. Registrar Scripts de Inicio (recuperacion) y Apagado en Directiva de Grupo Local (GPO)
+$scriptExe    = "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe"
+$shutdownArgs = "-NoProfile -NonInteractive -ExecutionPolicy Bypass -File `"$InstallDir\Invoke-ShutdownCleanup.ps1`""
+$startupArgs  = "-NoProfile -NonInteractive -ExecutionPolicy Bypass -File `"$InstallDir\Invoke-StartupRecovery.ps1`""
 
-$gpoScriptsDir = Join-Path $env:SystemRoot "System32\GroupPolicy\Machine\Scripts"
+$gpoScriptsDir  = Join-Path $env:SystemRoot "System32\GroupPolicy\Machine\Scripts"
 $gpoShutdownDir = Join-Path $gpoScriptsDir "Shutdown"
-if (-not (Test-Path $gpoShutdownDir)) {
-    New-Item -Path $gpoShutdownDir -ItemType Directory -Force | Out-Null
-}
+$gpoStartupDir  = Join-Path $gpoScriptsDir "Startup"
+if (-not (Test-Path $gpoShutdownDir)) { New-Item -Path $gpoShutdownDir -ItemType Directory -Force | Out-Null }
+if (-not (Test-Path $gpoStartupDir))  { New-Item -Path $gpoStartupDir  -ItemType Directory -Force | Out-Null }
 
 # Actualizar scripts.ini (formato Unicode/UTF-16LE requerido por Windows)
 $scriptsIniPath = Join-Path $gpoScriptsDir "scripts.ini"
 $iniContent = @"
+[Startup]
+0CmdLine=$scriptExe
+0Parameters=$startupArgs
 [Shutdown]
 0CmdLine=$scriptExe
-0Parameters=$scriptArgs
+0Parameters=$shutdownArgs
 "@
 Set-Content -Path $scriptsIniPath -Value $iniContent -Encoding Unicode
 
@@ -104,13 +108,16 @@ Version=$version
 "@
 Set-Content -Path $gptIniPath -Value $gptContent -Encoding ASCII
 
-# Registrar en ambas ramas del Registro de GPO (Configuracion y Estado)
-$gpoRegRoots = @(
-    "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Group Policy\Scripts\Shutdown\0",
-    "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Group Policy\State\Machine\Scripts\Shutdown\0"
+# Registrar en ambas ramas del Registro de GPO (Configuracion y Estado) para Startup y Shutdown
+$gpoRegistrations = @(
+    @{ Root = "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Group Policy\Scripts\Shutdown\0";                 Args = $shutdownArgs },
+    @{ Root = "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Group Policy\State\Machine\Scripts\Shutdown\0";   Args = $shutdownArgs },
+    @{ Root = "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Group Policy\Scripts\Startup\0";                  Args = $startupArgs },
+    @{ Root = "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Group Policy\State\Machine\Scripts\Startup\0";    Args = $startupArgs }
 )
 
-foreach ($root in $gpoRegRoots) {
+foreach ($reg in $gpoRegistrations) {
+    $root = $reg.Root
     if (-not (Test-Path $root)) { New-Item -Path $root -Force | Out-Null }
     Set-ItemProperty -Path $root -Name "GPO-ID"          -Value "LocalGPO" -Type String
     Set-ItemProperty -Path $root -Name "SOM-ID"          -Value "Local" -Type String
@@ -122,11 +129,14 @@ foreach ($root in $gpoRegRoots) {
     $slot0 = Join-Path $root "0"
     if (-not (Test-Path $slot0)) { New-Item -Path $slot0 -Force | Out-Null }
     Set-ItemProperty -Path $slot0 -Name "Script"         -Value $scriptExe -Type String
-    Set-ItemProperty -Path $slot0 -Name "Parameters"     -Value $scriptArgs -Type String
+    Set-ItemProperty -Path $slot0 -Name "Parameters"     -Value $reg.Args -Type String
     Set-ItemProperty -Path $slot0 -Name "IsPowershell"   -Value 0 -Type DWord
     Set-ItemProperty -Path $slot0 -Name "ExecTime"       -Value ([byte[]](0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0)) -Type Binary
 }
-Write-Host "[OK] Script de apagado registrado en Directiva de Grupo Local (GPO)." -ForegroundColor Green
+
+# Crear bandera inicial de sesion activa (si se apaga abruptamente ahora, se recuperara al iniciar)
+Set-Content -LiteralPath (Join-Path $InstallDir "session.dirty") -Value ((Get-Date).ToString("o")) -Encoding UTF8 -Force
+Write-Host "[OK] Scripts de inicio (recuperacion) y apagado registrados en Directiva de Grupo Local (GPO)." -ForegroundColor Green
 
 # 4. Ajustes del sistema para ejecucion confiable al apagar
 # Desactivar Fast Startup (HiberbootEnabled = 0)

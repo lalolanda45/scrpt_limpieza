@@ -1,4 +1,3 @@
-﻿# Bootstrap EEST N3 - Descarga y ejecuta Asistente-EEST3.ps1 desde GitHub
 $ErrorActionPreference = "Stop"
 
 $isAdmin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)

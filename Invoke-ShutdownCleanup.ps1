@@ -116,6 +116,7 @@ function Read-UninstallKey {
                 Publisher            = if ($props.PSObject.Properties["Publisher"]) { [string]$props.Publisher } else { "" }
                 QuietUninstallString = if ($props.PSObject.Properties["QuietUninstallString"]) { [string]$props.QuietUninstallString } else { "" }
                 UninstallString      = if ($props.PSObject.Properties["UninstallString"]) { [string]$props.UninstallString } else { "" }
+                InstallLocation      = if ($props.PSObject.Properties["InstallLocation"]) { [string]$props.InstallLocation } else { "" }
             })
         } catch {}
     }
@@ -231,12 +232,100 @@ function Build-SilentUninstallCommand {
         # Inferir flags silenciosos si proviene de UninstallString
         if ($exe -match '(?i)unins\d+\.exe$') {
             if ($argStr -notmatch '(?i)/VERYSILENT') { $argStr = "$argStr /VERYSILENT /SUPPRESSMSGBOXES /NORESTART".Trim() }
+        } elseif ($exe -match '(?i)Update\.exe$' -and $argStr -match '(?i)--uninstall') {
+            if ($argStr -notmatch '(?i)\s-s\b') { $argStr = "$argStr -s".Trim() }
         } elseif ($argStr -notmatch '(?i)(/S|/silent|/quiet|/qn|--silent|-s)\b') {
             $argStr = "$argStr /S".Trim()
         }
     }
 
     return @{ FilePath = $exe; Arguments = $argStr }
+}
+
+function Remove-AppRegistryKey {
+    param($App)
+
+    $regPath = switch ($App.Scope) {
+        "HKLM64" { "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\$($App.KeyName)" }
+        "HKLM32" { "HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\$($App.KeyName)" }
+        default  { $null }
+    }
+    if ($regPath -and (Test-Path -LiteralPath $regPath)) {
+        Remove-Item -LiteralPath $regPath -Recurse -Force -ErrorAction SilentlyContinue
+        Write-Log "Clave de Registro eliminada: $regPath"
+    }
+}
+
+function Invoke-AppDataFallbackCleanup {
+    param(
+        $App,
+        [string]$UninstallerExe,
+        [switch]$Simulate
+    )
+
+    if ([string]::IsNullOrWhiteSpace($UninstallerExe)) { return $false }
+    if ($UninstallerExe -notmatch '(?i)\\AppData\\(Roaming|Local)\\([^\\]+)\\') { return $false }
+
+    $appFolder = $UninstallerExe.Substring(0, $Matches[0].Length).TrimEnd('\')
+    # Seguridad: verificar que no sea la raiz de Roaming/Local ni carpetas de Microsoft/Windows
+    $folderName = Split-Path -Leaf $appFolder
+    if ($folderName -match '(?i)^(Microsoft|Windows|Google|Mozilla|Packages|Temp)$') { return $false }
+
+    if ($Simulate) {
+        Write-Log "Simulacion respaldo AppData: eliminar carpeta '$appFolder' y clave '$($App.KeyName)'" "DRYRUN"
+        return $true
+    }
+
+    Write-Log "Aplicando respaldo AppData para '$($App.DisplayName)': eliminando '$appFolder'..." "WARN"
+    # Detener procesos que corran desde esa carpeta
+    Get-Process -ErrorAction SilentlyContinue | Where-Object {
+        try { $_.Path -and $_.Path.StartsWith($appFolder, [System.StringComparison]::OrdinalIgnoreCase) } catch { $false }
+    } | Stop-Process -Force -ErrorAction SilentlyContinue
+
+    Clear-DirectoryFast -Path $appFolder
+    Remove-Item -LiteralPath $appFolder -Recurse -Force -ErrorAction SilentlyContinue
+
+    # Si es TLauncher, limpiar tambien .minecraft en el mismo Roaming
+    if ($App.DisplayName -match '(?i)TLauncher') {
+        $parentDir = Split-Path -Parent $appFolder
+        $mcDir = Join-Path $parentDir ".minecraft"
+        if (Test-Path -LiteralPath $mcDir) {
+            Write-Log "Eliminando carpeta asociada de TLauncher: '$mcDir'"
+            Clear-DirectoryFast -Path $mcDir
+            Remove-Item -LiteralPath $mcDir -Recurse -Force -ErrorAction SilentlyContinue
+        }
+    }
+
+    Remove-AppRegistryKey -App $App
+    return $true
+}
+
+function Invoke-AlternateSilentFallback {
+    param(
+        $App,
+        $Cmd,
+        [int]$TimeoutSeconds = 30
+    )
+
+    # Intento 1: probar flags alternativos (/quiet /norestart) si /S fallo por timeout
+    if ($Cmd.FilePath -and ($Cmd.FilePath -notmatch '(?i)msiexec') -and ($Cmd.Arguments -match '(?i)/S\b')) {
+        $altArgs = ($Cmd.Arguments -replace '(?i)/S\b', '/quiet /norestart').Trim()
+        Write-Log "Reintento silencioso alternativo para '$($App.DisplayName)': $($Cmd.FilePath) $altArgs" "WARN"
+        $code2 = Invoke-ProcessWithTimeout -FilePath $Cmd.FilePath -Arguments $altArgs -TimeoutSeconds $TimeoutSeconds
+        Write-Log "Resultado reintento '$($App.DisplayName)': ExitCode=$code2"
+        if ($code2 -eq 0) { return $true }
+    }
+
+    # Intento 2: probar winget uninstall si esta disponible en el equipo
+    if (Get-Command winget.exe -ErrorAction SilentlyContinue) {
+        Write-Log "Intentando desinstalacion via winget para '$($App.DisplayName)'..." "WARN"
+        $wCode = Invoke-ProcessWithTimeout -FilePath "winget.exe" -Arguments "uninstall --name `"$($App.DisplayName)`" --silent --accept-source-agreements --disable-interactivity" -TimeoutSeconds $TimeoutSeconds
+        Write-Log "Resultado winget '$($App.DisplayName)': ExitCode=$wCode"
+        if ($wCode -eq 0) { return $true }
+    }
+
+    Write-Log "No se pudo desinstalar automaticamente '$($App.DisplayName)' (posible autodefensa de antivirus o instalador interactivo)." "WARN"
+    return $false
 }
 
 function Invoke-ProcessWithTimeout {
@@ -514,6 +603,12 @@ if (Test-Path $baselinePath) {
                 Write-Log "Desinstalando '$($app.DisplayName)' ($($app.Scope)/$($app.Profile)): $($cmd.FilePath) $($cmd.Arguments)"
                 $code = Invoke-ProcessWithTimeout -FilePath $cmd.FilePath -Arguments $cmd.Arguments -TimeoutSeconds $config.UninstallTimeoutSeconds
                 Write-Log "Resultado '$($app.DisplayName)': ExitCode=$code"
+                if ($code -ne 0) {
+                    $handledAppData = Invoke-AppDataFallbackCleanup -App $app -UninstallerExe $cmd.FilePath -Simulate:$DryRun
+                    if (-not $handledAppData) {
+                        $null = Invoke-AlternateSilentFallback -App $app -Cmd $cmd -TimeoutSeconds ([Math]::Min(30, $config.UninstallTimeoutSeconds))
+                    }
+                }
             }
         }
 

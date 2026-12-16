@@ -43,7 +43,7 @@ Set-ItemProperty -Path $cloudKey -Name "DisableWindowsConsumerFeatures" -Value 1
 Write-Host "[OK] Caracteristicas promocionales de consumidor desactivadas." -ForegroundColor Green
 
 # Desactivar servicios no esenciales configurados en eest3-config.json
-$services = @("DiagTrack", "dmwappushservice", "SysMain", "MapsBroker", "Fax", "RetailDemo", "WerSvc", "XblAuthManager", "XblGameSave", "XboxGipSvc", "XboxNetApiSvc")
+$services = @("DiagTrack", "dmwappushservice", "SysMain", "MapsBroker", "Fax", "RetailDemo", "XblAuthManager", "XblGameSave", "XboxGipSvc", "XboxNetApiSvc")
 if (Test-Path -LiteralPath $ConfigPath) {
     $cfg = Get-Content -LiteralPath $ConfigPath -Raw -Encoding UTF8 | ConvertFrom-Json
     if ($cfg.PSObject.Properties["ServicesToDisable"] -and $cfg.ServicesToDisable) {

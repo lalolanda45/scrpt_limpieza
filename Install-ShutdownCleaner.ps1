@@ -11,7 +11,9 @@
 #>
 [CmdletBinding()]
 param(
-    [string]$InstallDir = (Join-Path $env:ProgramData "ShutdownCleaner")
+    [string]$InstallDir = (Join-Path $env:ProgramData "ShutdownCleaner"),
+    [ValidateSet("", "EEST3", "LaPiedad", "Windows")]
+    [string]$WallpaperChoice = ""
 )
 
 Set-StrictMode -Version Latest
@@ -34,14 +36,52 @@ foreach ($file in $filesToCopy) {
     Copy-Item -Path $src -Destination (Join-Path $InstallDir $file) -Force
 }
 
-# Copiar fondo institucional EEST N°3 a C:\Windows\Web\Wallpaper (accesible para todos los usuarios)
-$wallpaperSrc = Join-Path $PSScriptRoot "assets\wallpaper-eest3.jpg"
-if (Test-Path -LiteralPath $wallpaperSrc) {
-    $winWallpaperDir = Join-Path $env:SystemRoot "Web\Wallpaper"
-    if (-not (Test-Path -LiteralPath $winWallpaperDir)) { New-Item -Path $winWallpaperDir -ItemType Directory -Force | Out-Null }
-    Copy-Item -LiteralPath $wallpaperSrc -Destination (Join-Path $winWallpaperDir "EEST3-Wallpaper.jpg") -Force
-    Write-Host "[OK] Fondo institucional copiado en $winWallpaperDir\EEST3-Wallpaper.jpg" -ForegroundColor Green
+# Seleccionar y copiar fondo de escritorio institucional a C:\Windows\Web\Wallpaper
+if ([string]::IsNullOrWhiteSpace($WallpaperChoice)) {
+    Write-Host ""
+    Write-Host "Seleccione el fondo de escritorio predeterminado:" -ForegroundColor Cyan
+    Write-Host "  1. E.E.S.T. N°3 (Dr. Rene Favaloro)"
+    Write-Host "  2. Instituto Tecnico La Piedad"
+    Write-Host "  3. Fondo predeterminado de Windows"
+    $wpSel = Read-Host "Opcion [1-3] (Enter = 1)"
+    switch ($wpSel.Trim()) {
+        "2" { $WallpaperChoice = "LaPiedad" }
+        "3" { $WallpaperChoice = "Windows" }
+        default { $WallpaperChoice = "EEST3" }
+    }
 }
+
+$winWallpaperDir = Join-Path $env:SystemRoot "Web\Wallpaper"
+if (-not (Test-Path -LiteralPath $winWallpaperDir)) { New-Item -Path $winWallpaperDir -ItemType Directory -Force | Out-Null }
+
+$installedConfigPath = Join-Path $InstallDir "config.json"
+$installedConfig = Get-Content -LiteralPath $installedConfigPath -Raw -Encoding UTF8 | ConvertFrom-Json
+
+switch ($WallpaperChoice) {
+    "EEST3" {
+        $srcImg = Join-Path $PSScriptRoot "assets\wallpaper-eest3.jpg"
+        $dstImg = Join-Path $winWallpaperDir "EEST3-Wallpaper.jpg"
+        if (Test-Path -LiteralPath $srcImg) {
+            Copy-Item -LiteralPath $srcImg -Destination $dstImg -Force
+            $installedConfig.DefaultWallpaperPath = $dstImg
+            Write-Host "[OK] Fondo E.E.S.T. N°3 configurado: $dstImg" -ForegroundColor Green
+        }
+    }
+    "LaPiedad" {
+        $srcImg = Join-Path $PSScriptRoot "assets\wallpaper-lapiedad.jpg"
+        $dstImg = Join-Path $winWallpaperDir "LaPiedad-Wallpaper.jpg"
+        if (Test-Path -LiteralPath $srcImg) {
+            Copy-Item -LiteralPath $srcImg -Destination $dstImg -Force
+            $installedConfig.DefaultWallpaperPath = $dstImg
+            Write-Host "[OK] Fondo Instituto Tecnico La Piedad configurado: $dstImg" -ForegroundColor Green
+        }
+    }
+    "Windows" {
+        $installedConfig.DefaultWallpaperPath = ""
+        Write-Host "[OK] Configurado fondo predeterminado de Windows." -ForegroundColor Green
+    }
+}
+$installedConfig | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $installedConfigPath -Encoding UTF8 -Force
 
 # Restringir permisos NTFS usando SIDs universales (independiente del idioma de Windows)
 $acl = Get-Acl -Path $InstallDir

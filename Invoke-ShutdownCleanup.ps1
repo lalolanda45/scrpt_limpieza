@@ -69,6 +69,7 @@ function Get-Config {
         CleanChromeSessions        = $true
         CleanChromeProfiles        = $true
         CleanNewDesktopItems       = $true
+        BlockFailedAppsOnNextLogon = $true
         ResetWallpaper             = $true
         DefaultWallpaperPath       = ""
         LogRetentionCount          = 20
@@ -298,6 +299,123 @@ function Invoke-AppDataFallbackCleanup {
 
     Remove-AppRegistryKey -App $App
     return $true
+}
+
+function Block-FailedAppExecutionForUsers {
+    param(
+        $App,
+        $Cmd,
+        $UserProfiles,
+        $ProfileSids,
+        [switch]$Simulate
+    )
+
+    # Recopilar nombres de .exe de la carpeta de la aplicacion (sin bloquear binarios de Windows ni desinstaladores)
+    $candidateDirs = New-Object System.Collections.Generic.List[string]
+    if ($App.PSObject.Properties["InstallLocation"] -and -not [string]::IsNullOrWhiteSpace($App.InstallLocation)) {
+        $il = $App.InstallLocation.Trim('"').TrimEnd('\')
+        if (($il.Length -gt 10) -and ($il -notmatch '(?i)^[A-Z]:\\(Windows|Program Files( \(x86\))?|Users)$') -and (Test-Path -LiteralPath $il)) {
+            $candidateDirs.Add($il)
+        }
+    }
+    if ($Cmd -and $Cmd.FilePath -and (Test-Path -LiteralPath $Cmd.FilePath)) {
+        $cmdDir = (Split-Path -Parent $Cmd.FilePath).TrimEnd('\')
+        if (($cmdDir.Length -gt 10) -and ($cmdDir -notmatch '(?i)^[A-Z]:\\(Windows|Windows\\System32|Program Files( \(x86\))?|Users)$')) {
+            $candidateDirs.Add($cmdDir)
+        }
+    }
+
+    $safeExclusions = '^(msiexec|cmd|powershell|pwsh|rundll32|regsvr32|explorer|svchost|conhost|uninstall|uninst|unins\d+|setup)\.exe$'
+    $exeNames = New-Object System.Collections.Generic.HashSet[string]([System.StringComparer]::OrdinalIgnoreCase)
+
+    foreach ($dir in ($candidateDirs | Select-Object -Unique)) {
+        Get-ChildItem -LiteralPath $dir -Filter "*.exe" -File -ErrorAction SilentlyContinue | ForEach-Object {
+            if ($_.Name -notmatch $safeExclusions) {
+                $null = $exeNames.Add($_.Name)
+            }
+        }
+    }
+
+    if ($exeNames.Count -eq 0) {
+        Write-Log "No se encontraron ejecutables bloqueables para '$($App.DisplayName)'." "WARN"
+        return
+    }
+
+    $exeList = @($exeNames)
+    if ($Simulate) {
+        Write-Log "Simulacion DisallowRun para '$($App.DisplayName)': bloquear $($exeList -join ', ')" "DRYRUN"
+        return
+    }
+
+    foreach ($prof in $UserProfiles) {
+        # No bloquear en cuentas administrativas para que el docente pueda administrar/desinstalar
+        if ($prof.Name -match '(?i)^(admin|administrador|administrator)$') { continue }
+
+        $sid = $ProfileSids[$prof.FullName.TrimEnd('\').ToLowerInvariant()]
+        $hiveRoot = $null
+        $mountedTemp = $false
+        $tempHiveName = $null
+
+        if ($sid -and (Test-Path "Registry::HKEY_USERS\$sid")) {
+            $hiveRoot = "Registry::HKEY_USERS\$sid"
+        } else {
+            $ntUserDat = Join-Path $prof.FullName "NTUSER.DAT"
+            if (Test-Path -LiteralPath $ntUserDat) {
+                $tempHiveName = "SC_BLK_$($prof.Name -replace '[^a-zA-Z0-9]', '_')"
+                $null = & reg.exe load "HKU\$tempHiveName" $ntUserDat 2>&1
+                if ($LASTEXITCODE -eq 0) {
+                    $mountedTemp = $true
+                    $hiveRoot = "Registry::HKEY_USERS\$tempHiveName"
+                }
+            }
+        }
+
+        if (-not $hiveRoot) { continue }
+
+        try {
+            $expPolKey = Join-Path $hiveRoot "Software\Microsoft\Windows\CurrentVersion\Policies\Explorer"
+            if (-not (Test-Path $expPolKey)) { New-Item -Path $expPolKey -Force | Out-Null }
+            Set-ItemProperty -Path $expPolKey -Name "DisallowRun" -Value 1 -Type DWord -Force
+
+            $disKey = Join-Path $expPolKey "DisallowRun"
+            if (-not (Test-Path $disKey)) { New-Item -Path $disKey -Force | Out-Null }
+
+            $existingValues = New-Object System.Collections.Generic.HashSet[string]([System.StringComparer]::OrdinalIgnoreCase)
+            $maxIdx = 0
+            $props = Get-ItemProperty -Path $disKey -ErrorAction SilentlyContinue
+            if ($props) {
+                foreach ($p in $props.PSObject.Properties) {
+                    if ($p.Name -match '^\d+$') {
+                        $idx = [int]$p.Name
+                        if ($idx -gt $maxIdx) { $maxIdx = $idx }
+                        $null = $existingValues.Add([string]$p.Value)
+                    }
+                }
+            }
+
+            foreach ($exe in $exeList) {
+                if (-not $existingValues.Contains($exe)) {
+                    $maxIdx++
+                    Set-ItemProperty -Path $disKey -Name "$maxIdx" -Value $exe -Type String -Force
+                }
+            }
+            Write-Log "Bloqueo DisallowRun aplicado a '$($prof.Name)' para '$($App.DisplayName)': $($exeList -join ', ')"
+        } catch {
+            Write-Log "Error aplicando DisallowRun en '$($prof.Name)': $($_.Exception.Message)" "WARN"
+        } finally {
+            if ($mountedTemp -and $tempHiveName) {
+                [gc]::Collect()
+                [gc]::WaitForPendingFinalizers()
+                Start-Sleep -Milliseconds 150
+                $null = & reg.exe unload "HKU\$tempHiveName" 2>&1
+            }
+        }
+    }
+
+    # Registrar en blocked-apps.txt para visibilidad del administrador
+    $blockedFile = Join-Path $BaseDir "blocked-apps.txt"
+    $entry = "{0} | {1} | {2}" -f (Get-Date -Format "yyyy-MM-dd HH:mm:ss"), $App.DisplayName, ($exeList -join ", ")
+    Add-Content -Path $blockedFile -Value $entry -Encoding UTF8 -ErrorAction SilentlyContinue
 }
 
 function Invoke-AlternateSilentFallback {
@@ -566,6 +684,20 @@ function Reset-DesktopWallpaperForProfile {
 $config = Get-Config
 Write-Log "=== Inicio de ShutdownCleaner (DryRun=$DryRun, SystemDrive=$env:SystemDrive) ==="
 
+$usersRoot = Join-Path $env:SystemDrive "Users"
+$userProfiles = @()
+if (Test-Path $usersRoot) {
+    $userProfiles = @(Get-ChildItem -Path $usersRoot -Directory -ErrorAction SilentlyContinue |
+        Where-Object { $config.ExcludedProfileFolders -notcontains $_.Name })
+}
+$profileSids = @{}
+Get-ChildItem -Path "HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList" -ErrorAction SilentlyContinue | ForEach-Object {
+    $sid = $_.PSChildName
+    $imgPath = (Get-ItemProperty -Path $_.PSPath -Name "ProfileImagePath" -ErrorAction SilentlyContinue).ProfileImagePath
+    if ($imgPath) { $profileSids[$imgPath.TrimEnd('\').ToLowerInvariant()] = $sid }
+}
+$allDesktopDirs = New-Object System.Collections.Generic.List[string]
+
 # 1. DESINSTALACION DE SOFTWARE NUEVO
 if (Test-Path $baselinePath) {
     try {
@@ -606,7 +738,11 @@ if (Test-Path $baselinePath) {
                 if ($code -ne 0) {
                     $handledAppData = Invoke-AppDataFallbackCleanup -App $app -UninstallerExe $cmd.FilePath -Simulate:$DryRun
                     if (-not $handledAppData) {
-                        $null = Invoke-AlternateSilentFallback -App $app -Cmd $cmd -TimeoutSeconds ([Math]::Min(30, $config.UninstallTimeoutSeconds))
+                        $altOk = Invoke-AlternateSilentFallback -App $app -Cmd $cmd -TimeoutSeconds ([Math]::Min(30, $config.UninstallTimeoutSeconds))
+                        $blockEnabled = if ($config.PSObject.Properties["BlockFailedAppsOnNextLogon"]) { [bool]$config.BlockFailedAppsOnNextLogon } else { $true }
+                        if ((-not $altOk) -and $blockEnabled) {
+                            Block-FailedAppExecutionForUsers -App $app -Cmd $cmd -UserProfiles $userProfiles -ProfileSids $profileSids -Simulate:$DryRun
+                        }
                     }
                 }
             }
@@ -653,21 +789,6 @@ if ($env:TEMP) { Clear-DirectoryFast -Path $env:TEMP -Simulate:$DryRun }
 if ($config.CleanPrefetch) {
     Clear-DirectoryFast -Path (Join-Path $env:SystemRoot "Prefetch") -Simulate:$DryRun
 }
-
-$usersRoot = Join-Path $env:SystemDrive "Users"
-$userProfiles = @()
-if (Test-Path $usersRoot) {
-    $userProfiles = Get-ChildItem -Path $usersRoot -Directory -ErrorAction SilentlyContinue |
-        Where-Object { $config.ExcludedProfileFolders -notcontains $_.Name }
-}
-
-$profileSids = @{}
-Get-ChildItem -Path "HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList" -ErrorAction SilentlyContinue | ForEach-Object {
-    $sid = $_.PSChildName
-    $imgPath = (Get-ItemProperty -Path $_.PSPath -Name "ProfileImagePath" -ErrorAction SilentlyContinue).ProfileImagePath
-    if ($imgPath) { $profileSids[$imgPath.TrimEnd('\').ToLowerInvariant()] = $sid }
-}
-$allDesktopDirs = New-Object System.Collections.Generic.List[string]
 
 foreach ($prof in $userProfiles) {
     $p = $prof.FullName

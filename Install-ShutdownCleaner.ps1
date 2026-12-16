@@ -1,4 +1,4 @@
-#Requires -RunAsAdministrator
+﻿#Requires -RunAsAdministrator
 <#
 .SYNOPSIS
     Instala y registra ShutdownCleaner como Script de Apagado de GPO Local.
@@ -32,6 +32,15 @@ foreach ($file in $filesToCopy) {
         throw "No se encontro el archivo requerido: $src"
     }
     Copy-Item -Path $src -Destination (Join-Path $InstallDir $file) -Force
+}
+
+# Copiar fondo institucional EEST N°3 a C:\Windows\Web\Wallpaper (accesible para todos los usuarios)
+$wallpaperSrc = Join-Path $PSScriptRoot "assets\wallpaper-eest3.jpg"
+if (Test-Path -LiteralPath $wallpaperSrc) {
+    $winWallpaperDir = Join-Path $env:SystemRoot "Web\Wallpaper"
+    if (-not (Test-Path -LiteralPath $winWallpaperDir)) { New-Item -Path $winWallpaperDir -ItemType Directory -Force | Out-Null }
+    Copy-Item -LiteralPath $wallpaperSrc -Destination (Join-Path $winWallpaperDir "EEST3-Wallpaper.jpg") -Force
+    Write-Host "[OK] Fondo institucional copiado en $winWallpaperDir\EEST3-Wallpaper.jpg" -ForegroundColor Green
 }
 
 # Restringir permisos NTFS usando SIDs universales (independiente del idioma de Windows)

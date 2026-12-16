@@ -9,7 +9,7 @@
   "CleanChromeProfiles": true,
   "CleanNewDesktopItems": true,
   "ResetWallpaper": true,
-  "DefaultWallpaperPath": "",
+  "DefaultWallpaperPath": "C:\\Windows\\Web\\Wallpaper\\EEST3-Wallpaper.jpg",
   "LogRetentionCount": 20,
   "WhitelistPublishers": [
     "Microsoft Corporation",

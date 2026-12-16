@@ -17,5 +17,18 @@
       "1.1.1.1",
       "8.8.8.8"
     ]
-  }
+  },
+  "ServicesToDisable": [
+    "DiagTrack",
+    "dmwappushservice",
+    "SysMain",
+    "MapsBroker",
+    "Fax",
+    "RetailDemo",
+    "WerSvc",
+    "XblAuthManager",
+    "XblGameSave",
+    "XboxGipSvc",
+    "XboxNetApiSvc"
+  ]
 }

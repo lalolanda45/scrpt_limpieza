@@ -30,7 +30,36 @@ El repositorio contiene **dos variantes completas** coexistentes:
 
 ## Guía de inicio rápido (Quickstart)
 
-### Opción A: `ShutdownCleaner` (configuración flexible con `-DryRun`)
+### Asistente centralizado EEST N°3 (recomendado)
+
+Desde **Windows PowerShell como Administrador** en cualquier computadora (sin necesidad de instalar `git` ni `gh`):
+
+```powershell
+irm https://raw.githubusercontent.com/lalolanda45/scrpt_limpieza/main/bootstrap.ps1 | iex
+```
+
+Esto descarga la última versión en `C:\EEST3\scrpt_limpieza` y abre el menú interactivo (`Asistente-EEST3.ps1`):
+
+| Opción | Nombre | ¿Qué hace? |
+|---|---|---|
+| **1** | **Instalar programas** | Instala de forma silenciosa vía `winget` los programas listados en `eest3-config.json` (por defecto: 7-Zip, Google Chrome, Notepad++ y VLC). |
+| **2** | **Configurar Windows** | Configura la zona horaria (`Argentina Standard Time`), muestra extensiones de archivo, desactiva Inicio Rápido (`HiberbootEnabled=0`) y desactiva sugerencias/anuncios de Windows. |
+| **3** | **Optimizar rendimiento** | Activa el plan de energía configurado (`HighPerformance`), limpia archivos temporales del sistema y desactiva aplicaciones en segundo plano del perfil actual. |
+| **4** | **Configurar usuarios** | Lista los usuarios locales existentes y permite crear una cuenta estándar (sin privilegios de administrador) pidiendo la contraseña de forma segura. |
+| **5** | **Configurar OpenSSH** | Instala OpenSSH Server, configura el servicio `sshd` en inicio automático y habilita la regla de firewall TCP/22. |
+| **6** | **Instalar limpieza al apagar** | Instala `ShutdownCleaner` en `C:\ProgramData\ShutdownCleaner`, genera la línea base (`baseline.json` de programas y Escritorio), registra los scripts GPO de **apagado** y **recuperación al inicio** (para apagados abruptos), limpia temporales, cachés, sesiones y perfiles extra de Chrome, Descargas, Papelera de reciclaje, archivos nuevos del Escritorio y restablece el fondo de escritorio predeterminado de Windows. |
+| **7** | **Configurar red** | Muestra IP/Gateway/DNS de los adaptadores activos, vacía la caché DNS (`ipconfig /flushdns`) y ofrece aplicar los servidores DNS de `eest3-config.json` (`1.1.1.1`, `8.8.8.8`). |
+| **8** | **Actualizar scripts** | Ejecuta `git pull --ff-only` para traer los últimos cambios del repositorio (requiere `git` instalado y carpeta clonada). |
+| **9** | **Ejecutar instalación completa** | Ejecuta en secuencia las opciones **1, 2, 3, 5, 6 y 7** (omite la creación interactiva de usuarios) previa confirmación. |
+| **0** | **Salir** | Cierra el asistente. |
+
+También admite ejecución directa sin menú:
+```powershell
+.\Asistente-EEST3.ps1 -Action 6     # Ejecuta solo la opción 6
+.\Asistente-EEST3.ps1 -FullInstall  # Ejecuta la instalación completa sin confirmación
+```
+
+### Opción A: `ShutdownCleaner` (instalación manual directa)
 
 Abrir **Windows PowerShell 5.1 (x64) como Administrador** en la raíz del repositorio:
 
@@ -82,9 +111,21 @@ scrpt_limpieza/
 ├── Shutdown.ps1                     # [v1.0] Script de apagado endurecido con Clear-Safe y Mutex
 ├── Install.ps1                      # [v1.0] Instalador GPO con Win32 INI API, backups y gpupdate
 ├── rules.json                       # [v1.0] Lista blanca de desinstaladores EXE con SHA-256
-├── config.json                      # [v2.0] Configuración de timeouts, whitelists y exclusiones
-├── New-Baseline.ps1                 # [v2.0] Generador de baseline.json de software Win32 y Appx
+├── Asistente-EEST3.ps1              # Menú interactivo centralizado para estaciones EEST N°3
+├── bootstrap.ps1                    # Descargador directo desde GitHub (irm ... | iex, UTF-8 sin BOM)
+├── eest3-config.json                # Configuración del asistente (Winget, zona horaria, energía, DNS)
+├── modules/                         # Módulos del asistente (01 a 08)
+│   ├── 01-InstalarProgramas.ps1
+│   ├── 02-ConfigurarWindows.ps1
+│   ├── 03-OptimizarRendimiento.ps1
+│   ├── 04-ConfigurarUsuarios.ps1
+│   ├── 05-ConfigurarOpenSSH.ps1
+│   ├── 07-ConfigurarRed.ps1
+│   └── 08-ActualizarScripts.ps1
+├── config.json                      # [v2.0] Configuración de limpieza, timeouts, whitelists y fondo
+├── New-Baseline.ps1                 # [v2.0] Generador de baseline.json (Win32, Appx y Escritorio)
 ├── Invoke-ShutdownCleanup.ps1       # [v2.0] Script de apagado con -DryRun y logs rotativos
-├── Install-ShutdownCleaner.ps1      # [v2.0] Instalador GPO con permisos NTFS y HiberbootEnabled=0
+├── Invoke-StartupRecovery.ps1       # [v2.0] Recuperación al inicio ante apagados abruptos
+├── Install-ShutdownCleaner.ps1      # [v2.0] Instalador GPO (Startup/Shutdown), SIDs universales y gpupdate
 └── Uninstall-ShutdownCleaner.ps1    # [v2.0] Desinstalador y reversión de GPO/Registro
 ```

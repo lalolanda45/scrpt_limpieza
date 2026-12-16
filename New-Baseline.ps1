@@ -160,16 +160,82 @@ try {
     Write-Warning "No se pudieron enumerar paquetes Appx: $($_.Exception.Message)"
 }
 
+function Get-ProfileShellDesktopPath {
+    param(
+        [string]$ProfileName,
+        [string]$ProfilePath,
+        [string]$Sid
+    )
+
+    $paths = New-Object System.Collections.Generic.List[string]
+    $defaultDesktop = Join-Path $ProfilePath "Desktop"
+    if (Test-Path -LiteralPath $defaultDesktop) { $paths.Add($defaultDesktop) }
+
+    $hiveRoot = $null
+    $mountedTemp = $false
+    $tempHiveName = $null
+
+    if ($Sid -and (Test-Path "Registry::HKEY_USERS\$Sid")) {
+        $hiveRoot = "Registry::HKEY_USERS\$Sid"
+    } else {
+        $ntUserDat = Join-Path $ProfilePath "NTUSER.DAT"
+        if (Test-Path -LiteralPath $ntUserDat) {
+            $tempHiveName = "SC_BD_$($ProfileName -replace '[^a-zA-Z0-9]', '_')"
+            $null = & reg.exe load "HKU\$tempHiveName" $ntUserDat 2>&1
+            if ($LASTEXITCODE -eq 0) {
+                $mountedTemp = $true
+                $hiveRoot = "Registry::HKEY_USERS\$tempHiveName"
+            }
+        }
+    }
+
+    if ($hiveRoot) {
+        try {
+            $usfPath = Join-Path $hiveRoot "Software\Microsoft\Windows\CurrentVersion\Explorer\User Shell Folders"
+            $usf = Get-ItemProperty -Path $usfPath -ErrorAction SilentlyContinue
+            if ($usf -and $usf.PSObject.Properties["Desktop"] -and $usf.Desktop) {
+                $resolved = [string]$usf.Desktop
+                $resolved = $resolved -replace '(?i)%USERPROFILE%', $ProfilePath
+                $resolved = [Environment]::ExpandEnvironmentVariables($resolved)
+                if (($resolved -notmatch '%') -and (Test-Path -LiteralPath $resolved)) {
+                    $paths.Add($resolved)
+                }
+            }
+        } catch {}
+        finally {
+            if ($mountedTemp -and $tempHiveName) {
+                [gc]::Collect()
+                [gc]::WaitForPendingFinalizers()
+                Start-Sleep -Milliseconds 150
+                $null = & reg.exe unload "HKU\$tempHiveName" 2>&1
+            }
+        }
+    }
+    return ($paths | Select-Object -Unique)
+}
+
 $desktopItems = New-Object System.Collections.Generic.List[string]
 $usersRoot = Join-Path $env:SystemDrive "Users"
 if (Test-Path -LiteralPath $usersRoot) {
+    $profileSids = @{}
+    Get-ChildItem -Path "HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList" -ErrorAction SilentlyContinue | ForEach-Object {
+        $sid = $_.PSChildName
+        $imgPath = (Get-ItemProperty -Path $_.PSPath -Name "ProfileImagePath" -ErrorAction SilentlyContinue).ProfileImagePath
+        if ($imgPath) { $profileSids[$imgPath.TrimEnd('\').ToLowerInvariant()] = $sid }
+    }
+
     $desktopDirs = New-Object System.Collections.Generic.List[string]
     Get-ChildItem -LiteralPath $usersRoot -Directory -ErrorAction SilentlyContinue |
         Where-Object { $config.ExcludedProfileFolders -notcontains $_.Name } |
-        ForEach-Object { $desktopDirs.Add((Join-Path $_.FullName "Desktop")) }
+        ForEach-Object {
+            $sid = $profileSids[$_.FullName.TrimEnd('\').ToLowerInvariant()]
+            foreach ($dp in (Get-ProfileShellDesktopPath -ProfileName $_.Name -ProfilePath $_.FullName -Sid $sid)) {
+                $desktopDirs.Add($dp)
+            }
+        }
     $desktopDirs.Add((Join-Path $usersRoot "Public\Desktop"))
 
-    foreach ($dDir in $desktopDirs) {
+    foreach ($dDir in ($desktopDirs | Select-Object -Unique)) {
         if (Test-Path -LiteralPath $dDir) {
             Get-ChildItem -LiteralPath $dDir -Force -ErrorAction SilentlyContinue | ForEach-Object {
                 $desktopItems.Add($_.FullName)

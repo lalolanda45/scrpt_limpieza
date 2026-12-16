@@ -300,6 +300,78 @@ function Clear-DirectoryFast {
     }
 }
 
+function Get-ProfileRedirectedFolders {
+    param(
+        [string]$ProfileName,
+        [string]$ProfilePath,
+        [string]$Sid
+    )
+
+    $result = @{
+        Desktop   = @()
+        Downloads = @()
+    }
+
+    $defDesktop   = Join-Path $ProfilePath "Desktop"
+    $defDownloads = Join-Path $ProfilePath "Downloads"
+    if (Test-Path -LiteralPath $defDesktop)   { $result.Desktop   += $defDesktop }
+    if (Test-Path -LiteralPath $defDownloads) { $result.Downloads += $defDownloads }
+
+    $hiveRoot = $null
+    $mountedTemp = $false
+    $tempHiveName = $null
+
+    if ($Sid -and (Test-Path "Registry::HKEY_USERS\$Sid")) {
+        $hiveRoot = "Registry::HKEY_USERS\$Sid"
+    } else {
+        $ntUserDat = Join-Path $ProfilePath "NTUSER.DAT"
+        if (Test-Path -LiteralPath $ntUserDat) {
+            $tempHiveName = "SC_SF_$($ProfileName -replace '[^a-zA-Z0-9]', '_')"
+            $null = & reg.exe load "HKU\$tempHiveName" $ntUserDat 2>&1
+            if ($LASTEXITCODE -eq 0) {
+                $mountedTemp = $true
+                $hiveRoot = "Registry::HKEY_USERS\$tempHiveName"
+            }
+        }
+    }
+
+    if ($hiveRoot) {
+        try {
+            $usfPath = Join-Path $hiveRoot "Software\Microsoft\Windows\CurrentVersion\Explorer\User Shell Folders"
+            $usf = Get-ItemProperty -Path $usfPath -ErrorAction SilentlyContinue
+            if ($usf) {
+                foreach ($pair in @(
+                    @{ Key = "Desktop"; Target = "Desktop" },
+                    @{ Key = "{374DE290-123F-4565-9164-39C4925E467B}"; Target = "Downloads" }
+                )) {
+                    if ($usf.PSObject.Properties[$pair.Key] -and $usf.($pair.Key)) {
+                        $resolved = [string]$usf.($pair.Key)
+                        $resolved = $resolved -replace '(?i)%USERPROFILE%', $ProfilePath
+                        $resolved = [Environment]::ExpandEnvironmentVariables($resolved)
+                        $trimmed = $resolved.TrimEnd('\')
+                        # Seguridad: nunca aceptar raiz de unidad (ej. C:\ o D:\) ni carpeta Windows
+                        if (($resolved -notmatch '%') -and ($trimmed.Length -gt 3) -and ($trimmed -notlike "$env:SystemRoot*") -and (Test-Path -LiteralPath $resolved)) {
+                            $result[$pair.Target] += $resolved
+                        }
+                    }
+                }
+            }
+        } catch {}
+        finally {
+            if ($mountedTemp -and $tempHiveName) {
+                [gc]::Collect()
+                [gc]::WaitForPendingFinalizers()
+                Start-Sleep -Milliseconds 150
+                $null = & reg.exe unload "HKU\$tempHiveName" 2>&1
+            }
+        }
+    }
+
+    $result.Desktop   = @($result.Desktop   | Select-Object -Unique)
+    $result.Downloads = @($result.Downloads | Select-Object -Unique)
+    return $result
+}
+
 function Resolve-DefaultWallpaper {
     param([string]$ConfiguredPath)
 
@@ -494,6 +566,14 @@ if (Test-Path $usersRoot) {
         Where-Object { $config.ExcludedProfileFolders -notcontains $_.Name }
 }
 
+$profileSids = @{}
+Get-ChildItem -Path "HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList" -ErrorAction SilentlyContinue | ForEach-Object {
+    $sid = $_.PSChildName
+    $imgPath = (Get-ItemProperty -Path $_.PSPath -Name "ProfileImagePath" -ErrorAction SilentlyContinue).ProfileImagePath
+    if ($imgPath) { $profileSids[$imgPath.TrimEnd('\').ToLowerInvariant()] = $sid }
+}
+$allDesktopDirs = New-Object System.Collections.Generic.List[string]
+
 foreach ($prof in $userProfiles) {
     $p = $prof.FullName
 
@@ -611,8 +691,15 @@ foreach ($prof in $userProfiles) {
         }
     }
 
-    # 3. LIMPIEZA DE DESCARGAS DEL PERFIL (en $env:SystemDrive)
-    Clear-DirectoryFast -Path (Join-Path $p "Downloads") -Simulate:$DryRun
+    # 3. LIMPIEZA DE DESCARGAS DEL PERFIL (incluye rutas redirigidas en User Shell Folders, ej. D:\...)
+    $sid = $profileSids[$p.TrimEnd('\').ToLowerInvariant()]
+    $shellFolders = Get-ProfileRedirectedFolders -ProfileName $prof.Name -ProfilePath $p -Sid $sid
+    foreach ($dlDir in $shellFolders.Downloads) {
+        Clear-DirectoryFast -Path $dlDir -Simulate:$DryRun
+    }
+    foreach ($dtDir in $shellFolders.Desktop) {
+        $allDesktopDirs.Add($dtDir)
+    }
 }
 
 # Descargas publicas en la unidad del sistema operativo
@@ -645,10 +732,10 @@ if ($cleanDesktop -and (Test-Path -LiteralPath $baselinePath)) {
             foreach ($item in $baseObj.DesktopItems) { $null = $baseDesktopSet.Add([string]$item) }
 
             $desktopDirs = New-Object System.Collections.Generic.List[string]
-            foreach ($prof in $userProfiles) { $desktopDirs.Add((Join-Path $prof.FullName "Desktop")) }
+            foreach ($d in $allDesktopDirs) { $desktopDirs.Add($d) }
             $desktopDirs.Add((Join-Path $env:SystemDrive "Users\Public\Desktop"))
 
-            foreach ($dDir in $desktopDirs) {
+            foreach ($dDir in ($desktopDirs | Select-Object -Unique)) {
                 if (-not (Test-Path -LiteralPath $dDir)) { continue }
                 Get-ChildItem -LiteralPath $dDir -Force -ErrorAction SilentlyContinue | ForEach-Object {
                     if ($_.Name -ieq "desktop.ini") { return }

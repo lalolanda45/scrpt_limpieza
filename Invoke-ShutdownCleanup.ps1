@@ -632,8 +632,8 @@ foreach ($prof in $userProfiles) {
             # Eliminar perfiles adicionales de Chrome (Profile *, Guest Profile) y limpiar Local State
             $cleanChromeProfiles = if ($config.PSObject.Properties["CleanChromeProfiles"]) { [bool]$config.CleanChromeProfiles } else { $true }
             if ($cleanChromeProfiles) {
-                $extraProfiles = Get-ChildItem -LiteralPath $chromeUserData -Directory -ErrorAction SilentlyContinue |
-                    Where-Object { $_.Name -like "Profile *" -or $_.Name -eq "Guest Profile" }
+                $extraProfiles = @(Get-ChildItem -LiteralPath $chromeUserData -Directory -ErrorAction SilentlyContinue |
+                    Where-Object { $_.Name -like "Profile *" -or $_.Name -eq "Guest Profile" })
                 foreach ($ep in $extraProfiles) {
                     if ($DryRun) {
                         Write-Log "Simulacion perfil Chrome: eliminar '$($ep.FullName)'" "DRYRUN"

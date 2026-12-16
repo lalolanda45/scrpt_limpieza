@@ -445,13 +445,19 @@ if (Test-Path $baselinePath) {
             }
         }
 
-        # Paquetes Appx nuevos
-        if ($config.CleanAppxPackages -and $baseline.AppxNames) {
+        # Paquetes Appx nuevos (con proteccion contra baseline vacio y paquetes criticos del sistema)
+        $baseAppxCount = if ($baseline.PSObject.Properties["AppxNames"] -and $baseline.AppxNames) { @($baseline.AppxNames).Count } else { 0 }
+        if ($config.CleanAppxPackages -and $baseAppxCount -gt 0) {
             $baseAppx = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
-            foreach ($n in $baseline.AppxNames) { $null = $baseAppx.Add($n) }
+            foreach ($n in $baseline.AppxNames) { $null = $baseAppx.Add([string]$n) }
 
+            $protectedAppxPattern = '^(Microsoft\.Windows\.|Microsoft\.LockApp|Microsoft\.AAD\.|Microsoft\.AccountsControl|Microsoft\.CredDialogHost|Microsoft\.ECApp|Windows\.|windows\.)'
             $currentAppx = Get-AppxPackage -AllUsers -ErrorAction SilentlyContinue |
-                Where-Object { -not $_.IsFramework -and -not $_.NonRemovable }
+                Where-Object {
+                    $isFw = if ($_.PSObject.Properties["IsFramework"]) { [bool]$_.IsFramework } else { $false }
+                    $nonRem = if ($_.PSObject.Properties["NonRemovable"]) { [bool]$_.NonRemovable } else { $false }
+                    (-not $isFw) -and (-not $nonRem) -and ($_.Name -notmatch $protectedAppxPattern)
+                }
 
             foreach ($pkg in $currentAppx) {
                 if (-not $baseAppx.Contains($pkg.Name)) {
@@ -463,6 +469,8 @@ if (Test-Path $baselinePath) {
                     }
                 }
             }
+        } elseif ($config.CleanAppxPackages -and $baseAppxCount -eq 0) {
+            Write-Log "Se omite limpieza Appx porque baseline.json tiene 0 paquetes Appx (proteccion de sistema)." "WARN"
         }
     } catch {
         Write-Log "Error en fase de desinstalacion: $($_.Exception.Message)" "ERROR"

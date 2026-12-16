@@ -149,7 +149,11 @@ $appxNames = @()
 try {
     $appxNames = @(
         Get-AppxPackage -AllUsers -ErrorAction SilentlyContinue |
-            Where-Object { -not $_.IsFramework -and -not $_.NonRemovable } |
+            Where-Object {
+                $isFw = if ($_.PSObject.Properties["IsFramework"]) { [bool]$_.IsFramework } else { $false }
+                $nonRem = if ($_.PSObject.Properties["NonRemovable"]) { [bool]$_.NonRemovable } else { $false }
+                (-not $isFw) -and (-not $nonRem)
+            } |
             Select-Object -ExpandProperty Name -Unique
     )
 } catch {

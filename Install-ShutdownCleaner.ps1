@@ -85,7 +85,13 @@ switch ($WallpaperChoice) {
             Set-ItemProperty -Path $cspKey -Name "LockScreenImagePath"   -Value $lockDst -Type String -Force
             Set-ItemProperty -Path $cspKey -Name "LockScreenImageUrl"    -Value $lockDst -Type String -Force
             Set-ItemProperty -Path $cspKey -Name "LockScreenImageStatus" -Value 1        -Type DWord  -Force
-            Write-Host "[OK] Pantalla de bloqueo E.E.S.T. N°3 configurada: $lockDst" -ForegroundColor Green
+
+            # Mostrar la misma imagen de bloqueo en la pantalla de inicio de sesion (sin desenfoque acrilico)
+            $sysPolKey2 = "HKLM:\SOFTWARE\Policies\Microsoft\Windows\System"
+            if (-not (Test-Path $sysPolKey2)) { New-Item -Path $sysPolKey2 -Force | Out-Null }
+            Set-ItemProperty -Path $sysPolKey2 -Name "DisableLogonBackgroundImage"      -Value 0 -Type DWord -Force
+            Set-ItemProperty -Path $sysPolKey2 -Name "DisableAcrylicBackgroundOnLogon"  -Value 1 -Type DWord -Force
+            Write-Host "[OK] Pantalla de bloqueo e inicio de sesion E.E.S.T. N°3 configuradas: $lockDst" -ForegroundColor Green
         }
 
         # Escudo E.E.S.T. N°3 como imagen de cuenta para todos los usuarios

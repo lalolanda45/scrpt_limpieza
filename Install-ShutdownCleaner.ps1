@@ -66,6 +66,51 @@ switch ($WallpaperChoice) {
             $installedConfig.DefaultWallpaperPath = $dstImg
             Write-Host "[OK] Fondo E.E.S.T. N°3 configurado: $dstImg" -ForegroundColor Green
         }
+
+        # Pantalla de bloqueo E.E.S.T. N°3
+        $lockSrc = Join-Path $PSScriptRoot "assets\lockscreen-eest3.jpg"
+        if (Test-Path -LiteralPath $lockSrc) {
+            $winScreenDir = Join-Path $env:SystemRoot "Web\Screen"
+            if (-not (Test-Path -LiteralPath $winScreenDir)) { New-Item -Path $winScreenDir -ItemType Directory -Force | Out-Null }
+            $lockDst = Join-Path $winScreenDir "EEST3-LockScreen.jpg"
+            Copy-Item -LiteralPath $lockSrc -Destination $lockDst -Force
+
+            $persPolKey = "HKLM:\SOFTWARE\Policies\Microsoft\Windows\Personalization"
+            if (-not (Test-Path $persPolKey)) { New-Item -Path $persPolKey -Force | Out-Null }
+            Set-ItemProperty -Path $persPolKey -Name "LockScreenImage"      -Value $lockDst -Type String -Force
+            Set-ItemProperty -Path $persPolKey -Name "NoChangingLockScreen" -Value 1        -Type DWord  -Force
+
+            $cspKey = "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\PersonalizationCSP"
+            if (-not (Test-Path $cspKey)) { New-Item -Path $cspKey -Force | Out-Null }
+            Set-ItemProperty -Path $cspKey -Name "LockScreenImagePath"   -Value $lockDst -Type String -Force
+            Set-ItemProperty -Path $cspKey -Name "LockScreenImageUrl"    -Value $lockDst -Type String -Force
+            Set-ItemProperty -Path $cspKey -Name "LockScreenImageStatus" -Value 1        -Type DWord  -Force
+            Write-Host "[OK] Pantalla de bloqueo E.E.S.T. N°3 configurada: $lockDst" -ForegroundColor Green
+        }
+
+        # Escudo E.E.S.T. N°3 como imagen de cuenta para todos los usuarios
+        $avatarSrc = Join-Path $PSScriptRoot "assets\avatar-eest3.jpg"
+        if (Test-Path -LiteralPath $avatarSrc) {
+            $acctPicDir = Join-Path $env:ProgramData "Microsoft\User Account Pictures"
+            if (-not (Test-Path -LiteralPath $acctPicDir)) { New-Item -Path $acctPicDir -ItemType Directory -Force | Out-Null }
+            $avatarDst = Join-Path $acctPicDir "EEST3-Avatar.jpg"
+            Copy-Item -LiteralPath $avatarSrc -Destination $avatarDst -Force
+
+            $acctUsersRoot = "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\AccountPicture\Users"
+            if (-not (Test-Path $acctUsersRoot)) { New-Item -Path $acctUsersRoot -Force | Out-Null }
+            $sizes = @("Image32", "Image40", "Image48", "Image96", "Image192", "Image200", "Image240", "Image448", "Image1080")
+
+            Get-ChildItem -Path "HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList" -ErrorAction SilentlyContinue |
+                Where-Object { $_.PSChildName -match '^S-1-5-21-|^S-1-12-1-' } |
+                ForEach-Object {
+                    $sidKey = Join-Path $acctUsersRoot $_.PSChildName
+                    if (-not (Test-Path $sidKey)) { New-Item -Path $sidKey -Force | Out-Null }
+                    foreach ($sz in $sizes) {
+                        Set-ItemProperty -Path $sidKey -Name $sz -Value $avatarDst -Type String -Force
+                    }
+                }
+            Write-Host "[OK] Escudo E.E.S.T. N°3 asignado como imagen de perfil para todos los usuarios." -ForegroundColor Green
+        }
     }
     "LaPiedad" {
         $srcImg = Join-Path $PSScriptRoot "assets\wallpaper-lapiedad.jpg"

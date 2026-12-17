@@ -41,6 +41,20 @@ function Write-RecoveryLog {
     Add-Content -Path $recoveryLog -Value $line -Encoding UTF8 -ErrorAction SilentlyContinue
 }
 
+$pausePerm = Join-Path $BaseDir "pause.permanent"
+$pauseOnce = Join-Path $BaseDir "pause.once"
+
+if (Test-Path -LiteralPath $pausePerm) {
+    Write-RecoveryLog "Pausa permanente activa (pause.permanent). Se omite recuperacion al inicio."
+    exit 0
+}
+if (Test-Path -LiteralPath $pauseOnce) {
+    Write-RecoveryLog "Pausa de una sesion activa (pause.once). Se omite recuperacion y se reactiva para la nueva sesion."
+    Remove-Item -LiteralPath $pauseOnce -Force -ErrorAction SilentlyContinue
+    Set-Content -LiteralPath $dirtyFlag -Value ((Get-Date).ToString("o")) -Encoding UTF8 -Force
+    exit 0
+}
+
 if (Test-Path -LiteralPath $dirtyFlag) {
     Write-RecoveryLog "Se detecto apagado abrupto (existe session.dirty). Ejecutando limpieza de recuperacion..."
     if (Test-Path -LiteralPath $cleanupPath) {

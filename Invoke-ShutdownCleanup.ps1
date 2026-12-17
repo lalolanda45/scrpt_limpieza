@@ -684,6 +684,29 @@ function Reset-DesktopWallpaperForProfile {
 $config = Get-Config
 Write-Log "=== Inicio de ShutdownCleaner (DryRun=$DryRun, SystemDrive=$env:SystemDrive) ==="
 
+# Verificar banderas de pausa (solo esta sesion o pausa permanente)
+$pausePerm = Join-Path $BaseDir "pause.permanent"
+$pauseOnce = Join-Path $BaseDir "pause.once"
+$dirtyFlag = Join-Path $BaseDir "session.dirty"
+
+if (Test-Path -LiteralPath $pausePerm) {
+    Write-Log "Limpieza omitida: pausa permanente activa (pause.permanent)." "WARN"
+    if (-not $DryRun -and (Test-Path -LiteralPath $dirtyFlag)) {
+        Remove-Item -LiteralPath $dirtyFlag -Force -ErrorAction SilentlyContinue
+    }
+    exit 0
+}
+if (Test-Path -LiteralPath $pauseOnce) {
+    Write-Log "Limpieza omitida por esta sesion (pause.once). Se reactivara automaticamente en el proximo apagado." "WARN"
+    if (-not $DryRun) {
+        Remove-Item -LiteralPath $pauseOnce -Force -ErrorAction SilentlyContinue
+        if (Test-Path -LiteralPath $dirtyFlag) {
+            Remove-Item -LiteralPath $dirtyFlag -Force -ErrorAction SilentlyContinue
+        }
+    }
+    exit 0
+}
+
 $usersRoot = Join-Path $env:SystemDrive "Users"
 $userProfiles = @()
 if (Test-Path $usersRoot) {

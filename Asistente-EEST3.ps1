@@ -9,7 +9,7 @@
 #>
 [CmdletBinding()]
 param(
-    [ValidateRange(0, 9)]
+    [ValidateRange(0, 10)]
     [int]$Action = -1,
     [switch]$FullInstall
 )
@@ -36,6 +36,7 @@ function Show-Menu {
     Write-Host "7. Configurar red"
     Write-Host "8. Actualizar scripts"
     Write-Host "9. Ejecutar instalación completa"
+    Write-Host "10. Pausar / Reactivar limpieza automática"
     Write-Host "0. Salir"
     Write-Host "========================================" -ForegroundColor Cyan
 }
@@ -70,6 +71,7 @@ function Invoke-Option {
             & (Join-Path $modulesDir "07-ConfigurarRed.ps1") -ConfigPath $configPath -NonInteractive
             Write-Host "`n[OK] Instalacion completa finalizada." -ForegroundColor Green
         }
+        10 { & (Join-Path $modulesDir "10-PausarLimpieza.ps1") }
         0 { Write-Host "Saliendo..." -ForegroundColor Gray }
         default { Write-Warning "Opcion no valida: $Choice" }
     }
@@ -94,7 +96,7 @@ do {
         if ($parsed -eq 0) { break }
         Invoke-Option -Choice $parsed
     } else {
-        Write-Warning "Ingrese un número del 0 al 9."
+        Write-Warning "Ingrese un número del 0 al 10."
     }
     Write-Host ""
     [void](Read-Host "Presione Enter para volver al menú")

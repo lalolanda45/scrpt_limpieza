@@ -921,19 +921,22 @@ foreach ($prof in $userProfiles) {
 # Descargas publicas en la unidad del sistema operativo
 Clear-DirectoryFast -Path (Join-Path $env:SystemDrive "Users\Public\Downloads") -Simulate:$DryRun
 
-# 3.5. VACIAR PAPELERA DE RECICLAJE DE TODOS LOS USUARIOS (unidad del SO)
+# 3.5. VACIAR PAPELERA DE RECICLAJE DE TODOS LOS USUARIOS EN TODAS LAS UNIDADES FIJAS (C:, D:, etc.)
 $cleanRecycle = if ($config.PSObject.Properties["CleanRecycleBin"]) { [bool]$config.CleanRecycleBin } else { $true }
 if ($cleanRecycle) {
-    $recycleRoot = Join-Path $env:SystemDrive '$Recycle.Bin'
-    if (Test-Path -LiteralPath $recycleRoot) {
-        Write-Log "Vaciando Papelera de reciclaje en '$recycleRoot'..."
-        Get-ChildItem -LiteralPath $recycleRoot -Directory -Force -ErrorAction SilentlyContinue | ForEach-Object {
-            Clear-DirectoryFast -Path $_.FullName -Simulate:$DryRun
+    $fixedDrives = [System.IO.DriveInfo]::GetDrives() | Where-Object { $_.DriveType -eq [System.IO.DriveType]::Fixed -and $_.IsReady }
+    foreach ($drv in $fixedDrives) {
+        $recycleRoot = Join-Path $drv.RootDirectory.FullName '$Recycle.Bin'
+        if (Test-Path -LiteralPath $recycleRoot) {
+            Write-Log "Vaciando Papelera de reciclaje en '$recycleRoot'..."
+            Get-ChildItem -LiteralPath $recycleRoot -Directory -Force -ErrorAction SilentlyContinue | ForEach-Object {
+                Clear-DirectoryFast -Path $_.FullName -Simulate:$DryRun
+            }
         }
     }
     if (-not $DryRun -and (Get-Command Clear-RecycleBin -ErrorAction SilentlyContinue)) {
         try {
-            Clear-RecycleBin -DriveLetter ($env:SystemDrive.TrimEnd(':')) -Force -ErrorAction SilentlyContinue
+            Clear-RecycleBin -Force -ErrorAction SilentlyContinue
         } catch {}
     }
 }

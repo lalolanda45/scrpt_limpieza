@@ -113,6 +113,26 @@ switch ($WallpaperChoice) {
                     Write-Host "[OK] Compatibilidad Windows 10 build ${buildNum}: img100.jpg actualizado (respaldo en img100.jpg.bak)." -ForegroundColor Green
                 }
             }
+
+            # Aplicar inmediatamente via API WinRT de Windows 10/11 (funciona en Pro 1703 y posteriores)
+            try {
+                [Windows.System.UserProfile.LockScreen, Windows.System.UserProfile, ContentType = WindowsRuntime] | Out-Null
+                [Windows.Storage.StorageFile, Windows.Storage, ContentType = WindowsRuntime] | Out-Null
+                Add-Type -AssemblyName System.Runtime.WindowsRuntime
+                $asTaskGeneric = ([System.WindowsRuntimeSystemExtensions].GetMethods() | Where-Object {
+                    $_.Name -eq 'AsTask' -and $_.GetParameters().Count -eq 1 -and $_.GetParameters()[0].ParameterType.Name -eq 'IAsyncOperation`1'
+                })[0]
+                $asTaskAction = ([System.WindowsRuntimeSystemExtensions].GetMethods() | Where-Object {
+                    $_.Name -eq 'AsTask' -and $_.GetParameters().Count -eq 1 -and $_.GetParameters()[0].ParameterType.Name -eq 'IAsyncAction'
+                })[0]
+                $fileTask = $asTaskGeneric.MakeGenericMethod([Windows.Storage.StorageFile]).Invoke($null, @([Windows.Storage.StorageFile]::GetFileFromPathAsync($lockDst)))
+                $fileTask.Wait()
+                $setTask = $asTaskAction.Invoke($null, @([Windows.System.UserProfile.LockScreen]::SetImageFileAsync($fileTask.Result)))
+                $setTask.Wait()
+                Write-Host "[OK] Pantalla de bloqueo aplicada en tiempo real via WinRT." -ForegroundColor Green
+            } catch {
+                Write-Warning "WinRT LockScreen no disponible en esta sesion: $($_.Exception.Message)"
+            }
             Write-Host "[OK] Pantalla de bloqueo e inicio de sesion E.E.S.T. N°3 configuradas: $lockDst" -ForegroundColor Green
         }
 

@@ -91,6 +91,11 @@ switch ($WallpaperChoice) {
             if (-not (Test-Path $sysPolKey2)) { New-Item -Path $sysPolKey2 -Force | Out-Null }
             Set-ItemProperty -Path $sysPolKey2 -Name "DisableLogonBackgroundImage"      -Value 0 -Type DWord -Force
             Set-ItemProperty -Path $sysPolKey2 -Name "DisableAcrylicBackgroundOnLogon"  -Value 1 -Type DWord -Force
+
+            # Desactivar Windows Spotlight para que no sobrescriba la imagen fija de bloqueo
+            $cloudPolKey = "HKLM:\SOFTWARE\Policies\Microsoft\Windows\CloudContent"
+            if (-not (Test-Path $cloudPolKey)) { New-Item -Path $cloudPolKey -Force | Out-Null }
+            Set-ItemProperty -Path $cloudPolKey -Name "DisableWindowsSpotlightFeatures" -Value 1 -Type DWord -Force
             Write-Host "[OK] Pantalla de bloqueo e inicio de sesion E.E.S.T. N°3 configuradas: $lockDst" -ForegroundColor Green
         }
 

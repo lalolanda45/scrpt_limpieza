@@ -96,6 +96,23 @@ switch ($WallpaperChoice) {
             $cloudPolKey = "HKLM:\SOFTWARE\Policies\Microsoft\Windows\CloudContent"
             if (-not (Test-Path $cloudPolKey)) { New-Item -Path $cloudPolKey -Force | Out-Null }
             Set-ItemProperty -Path $cloudPolKey -Name "DisableWindowsSpotlightFeatures" -Value 1 -Type DWord -Force
+
+            # Respaldo para Windows 10 Pro 1703 (build 15063) o anterior donde GPO/CSP de bloqueo no aplica en Pro
+            $verInfo = Get-ItemProperty "HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion" -ErrorAction SilentlyContinue
+            $buildNum = if ($verInfo -and $verInfo.CurrentBuild) { [int]$verInfo.CurrentBuild } else { 99999 }
+            if ($buildNum -lt 16299) {
+                $img100 = Join-Path $winScreenDir "img100.jpg"
+                $img100Bak = Join-Path $winScreenDir "img100.jpg.bak"
+                if (Test-Path -LiteralPath $img100) {
+                    if (-not (Test-Path -LiteralPath $img100Bak)) {
+                        Copy-Item -LiteralPath $img100 -Destination $img100Bak -Force -ErrorAction SilentlyContinue
+                    }
+                    $null = & takeown.exe /f $img100 /a 2>&1
+                    $null = & icacls.exe $img100 /grant "*S-1-5-32-544:F" 2>&1
+                    Copy-Item -LiteralPath $lockSrc -Destination $img100 -Force
+                    Write-Host "[OK] Compatibilidad Windows 10 build ${buildNum}: img100.jpg actualizado (respaldo en img100.jpg.bak)." -ForegroundColor Green
+                }
+            }
             Write-Host "[OK] Pantalla de bloqueo e inicio de sesion E.E.S.T. N°3 configuradas: $lockDst" -ForegroundColor Green
         }
 

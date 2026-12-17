@@ -57,117 +57,133 @@ if (-not (Test-Path -LiteralPath $winWallpaperDir)) { New-Item -Path $winWallpap
 $installedConfigPath = Join-Path $InstallDir "config.json"
 $installedConfig = Get-Content -LiteralPath $installedConfigPath -Raw -Encoding UTF8 | ConvertFrom-Json
 
+function Set-SchoolBranding {
+    param(
+        [string]$SchoolLabel,
+        [string]$WallpaperSrc,
+        [string]$WallpaperDstName,
+        [string]$LockSrc,
+        [string]$LockDstName,
+        [string]$AvatarSrc,
+        [string]$AvatarDstName,
+        $ConfigObj
+    )
+
+    if (Test-Path -LiteralPath $WallpaperSrc) {
+        $dstImg = Join-Path $winWallpaperDir $WallpaperDstName
+        Copy-Item -LiteralPath $WallpaperSrc -Destination $dstImg -Force
+        $ConfigObj.DefaultWallpaperPath = $dstImg
+        Write-Host "[OK] Fondo $SchoolLabel configurado: $dstImg" -ForegroundColor Green
+    }
+
+    if (Test-Path -LiteralPath $LockSrc) {
+        $winScreenDir = Join-Path $env:SystemRoot "Web\Screen"
+        if (-not (Test-Path -LiteralPath $winScreenDir)) { New-Item -Path $winScreenDir -ItemType Directory -Force | Out-Null }
+        $lockDst = Join-Path $winScreenDir $LockDstName
+        Copy-Item -LiteralPath $LockSrc -Destination $lockDst -Force
+
+        $persPolKey = "HKLM:\SOFTWARE\Policies\Microsoft\Windows\Personalization"
+        if (-not (Test-Path $persPolKey)) { New-Item -Path $persPolKey -Force | Out-Null }
+        Set-ItemProperty -Path $persPolKey -Name "LockScreenImage"      -Value $lockDst -Type String -Force
+        Set-ItemProperty -Path $persPolKey -Name "NoChangingLockScreen" -Value 1        -Type DWord  -Force
+
+        $cspKey = "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\PersonalizationCSP"
+        if (-not (Test-Path $cspKey)) { New-Item -Path $cspKey -Force | Out-Null }
+        Set-ItemProperty -Path $cspKey -Name "LockScreenImagePath"   -Value $lockDst -Type String -Force
+        Set-ItemProperty -Path $cspKey -Name "LockScreenImageUrl"    -Value $lockDst -Type String -Force
+        Set-ItemProperty -Path $cspKey -Name "LockScreenImageStatus" -Value 1        -Type DWord  -Force
+
+        $sysPolKey2 = "HKLM:\SOFTWARE\Policies\Microsoft\Windows\System"
+        if (-not (Test-Path $sysPolKey2)) { New-Item -Path $sysPolKey2 -Force | Out-Null }
+        Set-ItemProperty -Path $sysPolKey2 -Name "DisableLogonBackgroundImage"     -Value 0 -Type DWord -Force
+        Set-ItemProperty -Path $sysPolKey2 -Name "DisableAcrylicBackgroundOnLogon" -Value 1 -Type DWord -Force
+
+        $cloudPolKey = "HKLM:\SOFTWARE\Policies\Microsoft\Windows\CloudContent"
+        if (-not (Test-Path $cloudPolKey)) { New-Item -Path $cloudPolKey -Force | Out-Null }
+        Set-ItemProperty -Path $cloudPolKey -Name "DisableWindowsSpotlightFeatures" -Value 1 -Type DWord -Force
+
+        $verInfo = Get-ItemProperty "HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion" -ErrorAction SilentlyContinue
+        $buildNum = if ($verInfo -and $verInfo.CurrentBuild) { [int]$verInfo.CurrentBuild } else { 99999 }
+        if ($buildNum -lt 16299) {
+            $img100 = Join-Path $winScreenDir "img100.jpg"
+            $img100Bak = Join-Path $winScreenDir "img100.jpg.bak"
+            if (Test-Path -LiteralPath $img100) {
+                if (-not (Test-Path -LiteralPath $img100Bak)) {
+                    Copy-Item -LiteralPath $img100 -Destination $img100Bak -Force -ErrorAction SilentlyContinue
+                }
+                $null = & takeown.exe /f $img100 /a 2>&1
+                $null = & icacls.exe $img100 /grant "*S-1-5-32-544:F" 2>&1
+                Copy-Item -LiteralPath $LockSrc -Destination $img100 -Force
+                Write-Host "[OK] Compatibilidad Windows 10 build ${buildNum}: img100.jpg actualizado (respaldo en img100.jpg.bak)." -ForegroundColor Green
+            }
+        }
+
+        try {
+            [Windows.System.UserProfile.LockScreen, Windows.System.UserProfile, ContentType = WindowsRuntime] | Out-Null
+            [Windows.Storage.StorageFile, Windows.Storage, ContentType = WindowsRuntime] | Out-Null
+            Add-Type -AssemblyName System.Runtime.WindowsRuntime
+            $asTaskGeneric = ([System.WindowsRuntimeSystemExtensions].GetMethods() | Where-Object {
+                $_.Name -eq 'AsTask' -and $_.GetParameters().Count -eq 1 -and $_.GetParameters()[0].ParameterType.Name -eq 'IAsyncOperation`1'
+            })[0]
+            $asTaskAction = ([System.WindowsRuntimeSystemExtensions].GetMethods() | Where-Object {
+                $_.Name -eq 'AsTask' -and $_.GetParameters().Count -eq 1 -and $_.GetParameters()[0].ParameterType.Name -eq 'IAsyncAction'
+            })[0]
+            $fileTask = $asTaskGeneric.MakeGenericMethod([Windows.Storage.StorageFile]).Invoke($null, @([Windows.Storage.StorageFile]::GetFileFromPathAsync($lockDst)))
+            $fileTask.Wait()
+            $setTask = $asTaskAction.Invoke($null, @([Windows.System.UserProfile.LockScreen]::SetImageFileAsync($fileTask.Result)))
+            $setTask.Wait()
+            Write-Host "[OK] Pantalla de bloqueo aplicada en tiempo real via WinRT." -ForegroundColor Green
+        } catch {
+            Write-Warning "WinRT LockScreen no disponible en esta sesion: $($_.Exception.Message)"
+        }
+        Write-Host "[OK] Pantalla de bloqueo e inicio de sesion $SchoolLabel configuradas: $lockDst" -ForegroundColor Green
+    }
+
+    if (Test-Path -LiteralPath $AvatarSrc) {
+        $acctPicDir = Join-Path $env:ProgramData "Microsoft\User Account Pictures"
+        if (-not (Test-Path -LiteralPath $acctPicDir)) { New-Item -Path $acctPicDir -ItemType Directory -Force | Out-Null }
+        $avatarDst = Join-Path $acctPicDir $AvatarDstName
+        Copy-Item -LiteralPath $AvatarSrc -Destination $avatarDst -Force
+
+        $acctUsersRoot = "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\AccountPicture\Users"
+        if (-not (Test-Path $acctUsersRoot)) { New-Item -Path $acctUsersRoot -Force | Out-Null }
+        $sizes = @("Image32", "Image40", "Image48", "Image96", "Image192", "Image200", "Image240", "Image448", "Image1080")
+
+        Get-ChildItem -Path "HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList" -ErrorAction SilentlyContinue |
+            Where-Object { $_.PSChildName -match '^S-1-5-21-|^S-1-12-1-' } |
+            ForEach-Object {
+                $sidKey = Join-Path $acctUsersRoot $_.PSChildName
+                if (-not (Test-Path $sidKey)) { New-Item -Path $sidKey -Force | Out-Null }
+                foreach ($sz in $sizes) {
+                    Set-ItemProperty -Path $sidKey -Name $sz -Value $avatarDst -Type String -Force
+                }
+            }
+        Write-Host "[OK] Escudo $SchoolLabel asignado como imagen de perfil para todos los usuarios." -ForegroundColor Green
+    }
+}
+
 switch ($WallpaperChoice) {
     "EEST3" {
-        $srcImg = Join-Path $PSScriptRoot "assets\wallpaper-eest3.jpg"
-        $dstImg = Join-Path $winWallpaperDir "EEST3-Wallpaper.jpg"
-        if (Test-Path -LiteralPath $srcImg) {
-            Copy-Item -LiteralPath $srcImg -Destination $dstImg -Force
-            $installedConfig.DefaultWallpaperPath = $dstImg
-            Write-Host "[OK] Fondo E.E.S.T. N°3 configurado: $dstImg" -ForegroundColor Green
-        }
-
-        # Pantalla de bloqueo E.E.S.T. N°3
-        $lockSrc = Join-Path $PSScriptRoot "assets\lockscreen-eest3.jpg"
-        if (Test-Path -LiteralPath $lockSrc) {
-            $winScreenDir = Join-Path $env:SystemRoot "Web\Screen"
-            if (-not (Test-Path -LiteralPath $winScreenDir)) { New-Item -Path $winScreenDir -ItemType Directory -Force | Out-Null }
-            $lockDst = Join-Path $winScreenDir "EEST3-LockScreen.jpg"
-            Copy-Item -LiteralPath $lockSrc -Destination $lockDst -Force
-
-            $persPolKey = "HKLM:\SOFTWARE\Policies\Microsoft\Windows\Personalization"
-            if (-not (Test-Path $persPolKey)) { New-Item -Path $persPolKey -Force | Out-Null }
-            Set-ItemProperty -Path $persPolKey -Name "LockScreenImage"      -Value $lockDst -Type String -Force
-            Set-ItemProperty -Path $persPolKey -Name "NoChangingLockScreen" -Value 1        -Type DWord  -Force
-
-            $cspKey = "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\PersonalizationCSP"
-            if (-not (Test-Path $cspKey)) { New-Item -Path $cspKey -Force | Out-Null }
-            Set-ItemProperty -Path $cspKey -Name "LockScreenImagePath"   -Value $lockDst -Type String -Force
-            Set-ItemProperty -Path $cspKey -Name "LockScreenImageUrl"    -Value $lockDst -Type String -Force
-            Set-ItemProperty -Path $cspKey -Name "LockScreenImageStatus" -Value 1        -Type DWord  -Force
-
-            # Mostrar la misma imagen de bloqueo en la pantalla de inicio de sesion (sin desenfoque acrilico)
-            $sysPolKey2 = "HKLM:\SOFTWARE\Policies\Microsoft\Windows\System"
-            if (-not (Test-Path $sysPolKey2)) { New-Item -Path $sysPolKey2 -Force | Out-Null }
-            Set-ItemProperty -Path $sysPolKey2 -Name "DisableLogonBackgroundImage"      -Value 0 -Type DWord -Force
-            Set-ItemProperty -Path $sysPolKey2 -Name "DisableAcrylicBackgroundOnLogon"  -Value 1 -Type DWord -Force
-
-            # Desactivar Windows Spotlight para que no sobrescriba la imagen fija de bloqueo
-            $cloudPolKey = "HKLM:\SOFTWARE\Policies\Microsoft\Windows\CloudContent"
-            if (-not (Test-Path $cloudPolKey)) { New-Item -Path $cloudPolKey -Force | Out-Null }
-            Set-ItemProperty -Path $cloudPolKey -Name "DisableWindowsSpotlightFeatures" -Value 1 -Type DWord -Force
-
-            # Respaldo para Windows 10 Pro 1703 (build 15063) o anterior donde GPO/CSP de bloqueo no aplica en Pro
-            $verInfo = Get-ItemProperty "HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion" -ErrorAction SilentlyContinue
-            $buildNum = if ($verInfo -and $verInfo.CurrentBuild) { [int]$verInfo.CurrentBuild } else { 99999 }
-            if ($buildNum -lt 16299) {
-                $img100 = Join-Path $winScreenDir "img100.jpg"
-                $img100Bak = Join-Path $winScreenDir "img100.jpg.bak"
-                if (Test-Path -LiteralPath $img100) {
-                    if (-not (Test-Path -LiteralPath $img100Bak)) {
-                        Copy-Item -LiteralPath $img100 -Destination $img100Bak -Force -ErrorAction SilentlyContinue
-                    }
-                    $null = & takeown.exe /f $img100 /a 2>&1
-                    $null = & icacls.exe $img100 /grant "*S-1-5-32-544:F" 2>&1
-                    Copy-Item -LiteralPath $lockSrc -Destination $img100 -Force
-                    Write-Host "[OK] Compatibilidad Windows 10 build ${buildNum}: img100.jpg actualizado (respaldo en img100.jpg.bak)." -ForegroundColor Green
-                }
-            }
-
-            # Aplicar inmediatamente via API WinRT de Windows 10/11 (funciona en Pro 1703 y posteriores)
-            try {
-                [Windows.System.UserProfile.LockScreen, Windows.System.UserProfile, ContentType = WindowsRuntime] | Out-Null
-                [Windows.Storage.StorageFile, Windows.Storage, ContentType = WindowsRuntime] | Out-Null
-                Add-Type -AssemblyName System.Runtime.WindowsRuntime
-                $asTaskGeneric = ([System.WindowsRuntimeSystemExtensions].GetMethods() | Where-Object {
-                    $_.Name -eq 'AsTask' -and $_.GetParameters().Count -eq 1 -and $_.GetParameters()[0].ParameterType.Name -eq 'IAsyncOperation`1'
-                })[0]
-                $asTaskAction = ([System.WindowsRuntimeSystemExtensions].GetMethods() | Where-Object {
-                    $_.Name -eq 'AsTask' -and $_.GetParameters().Count -eq 1 -and $_.GetParameters()[0].ParameterType.Name -eq 'IAsyncAction'
-                })[0]
-                $fileTask = $asTaskGeneric.MakeGenericMethod([Windows.Storage.StorageFile]).Invoke($null, @([Windows.Storage.StorageFile]::GetFileFromPathAsync($lockDst)))
-                $fileTask.Wait()
-                $setTask = $asTaskAction.Invoke($null, @([Windows.System.UserProfile.LockScreen]::SetImageFileAsync($fileTask.Result)))
-                $setTask.Wait()
-                Write-Host "[OK] Pantalla de bloqueo aplicada en tiempo real via WinRT." -ForegroundColor Green
-            } catch {
-                Write-Warning "WinRT LockScreen no disponible en esta sesion: $($_.Exception.Message)"
-            }
-            Write-Host "[OK] Pantalla de bloqueo e inicio de sesion E.E.S.T. N°3 configuradas: $lockDst" -ForegroundColor Green
-        }
-
-        # Escudo E.E.S.T. N°3 como imagen de cuenta para todos los usuarios
-        $avatarSrc = Join-Path $PSScriptRoot "assets\avatar-eest3.jpg"
-        if (Test-Path -LiteralPath $avatarSrc) {
-            $acctPicDir = Join-Path $env:ProgramData "Microsoft\User Account Pictures"
-            if (-not (Test-Path -LiteralPath $acctPicDir)) { New-Item -Path $acctPicDir -ItemType Directory -Force | Out-Null }
-            $avatarDst = Join-Path $acctPicDir "EEST3-Avatar.jpg"
-            Copy-Item -LiteralPath $avatarSrc -Destination $avatarDst -Force
-
-            $acctUsersRoot = "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\AccountPicture\Users"
-            if (-not (Test-Path $acctUsersRoot)) { New-Item -Path $acctUsersRoot -Force | Out-Null }
-            $sizes = @("Image32", "Image40", "Image48", "Image96", "Image192", "Image200", "Image240", "Image448", "Image1080")
-
-            Get-ChildItem -Path "HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList" -ErrorAction SilentlyContinue |
-                Where-Object { $_.PSChildName -match '^S-1-5-21-|^S-1-12-1-' } |
-                ForEach-Object {
-                    $sidKey = Join-Path $acctUsersRoot $_.PSChildName
-                    if (-not (Test-Path $sidKey)) { New-Item -Path $sidKey -Force | Out-Null }
-                    foreach ($sz in $sizes) {
-                        Set-ItemProperty -Path $sidKey -Name $sz -Value $avatarDst -Type String -Force
-                    }
-                }
-            Write-Host "[OK] Escudo E.E.S.T. N°3 asignado como imagen de perfil para todos los usuarios." -ForegroundColor Green
-        }
+        Set-SchoolBranding `
+            -SchoolLabel "E.E.S.T. N°3" `
+            -WallpaperSrc (Join-Path $PSScriptRoot "assets\wallpaper-eest3.jpg") `
+            -WallpaperDstName "EEST3-Wallpaper.jpg" `
+            -LockSrc (Join-Path $PSScriptRoot "assets\lockscreen-eest3.jpg") `
+            -LockDstName "EEST3-LockScreen.jpg" `
+            -AvatarSrc (Join-Path $PSScriptRoot "assets\avatar-eest3.jpg") `
+            -AvatarDstName "EEST3-Avatar.jpg" `
+            -ConfigObj $installedConfig
     }
     "LaPiedad" {
-        $srcImg = Join-Path $PSScriptRoot "assets\wallpaper-lapiedad.jpg"
-        $dstImg = Join-Path $winWallpaperDir "LaPiedad-Wallpaper.jpg"
-        if (Test-Path -LiteralPath $srcImg) {
-            Copy-Item -LiteralPath $srcImg -Destination $dstImg -Force
-            $installedConfig.DefaultWallpaperPath = $dstImg
-            Write-Host "[OK] Fondo Instituto Tecnico La Piedad configurado: $dstImg" -ForegroundColor Green
-        }
+        Set-SchoolBranding `
+            -SchoolLabel "Instituto Tecnico La Piedad" `
+            -WallpaperSrc (Join-Path $PSScriptRoot "assets\wallpaper-lapiedad.jpg") `
+            -WallpaperDstName "LaPiedad-Wallpaper.jpg" `
+            -LockSrc (Join-Path $PSScriptRoot "assets\lockscreen-lapiedad.jpg") `
+            -LockDstName "LaPiedad-LockScreen.jpg" `
+            -AvatarSrc (Join-Path $PSScriptRoot "assets\avatar-lapiedad.jpg") `
+            -AvatarDstName "LaPiedad-Avatar.jpg" `
+            -ConfigObj $installedConfig
     }
     "Windows" {
         $installedConfig.DefaultWallpaperPath = ""

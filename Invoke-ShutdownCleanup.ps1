@@ -1007,6 +1007,33 @@ if ($resetWpEnabled) {
     }
 }
 
+# 4.5. ACTUALIZAR CACHE DE PANTALLA DE BLOQUEO EN SystemData (ejecutando como SYSTEM, compatible con Win10 Pro 1703)
+try {
+    $persKey = "HKLM:\SOFTWARE\Policies\Microsoft\Windows\Personalization"
+    $lockImg = (Get-ItemProperty -Path $persKey -Name "LockScreenImage" -ErrorAction SilentlyContinue).LockScreenImage
+    if ($lockImg -and (Test-Path -LiteralPath $lockImg)) {
+        $sysDataRoot = Join-Path $env:ProgramData "Microsoft\Windows\SystemData"
+        if (Test-Path -LiteralPath $sysDataRoot) {
+            $lockFiles = @(Get-ChildItem -LiteralPath $sysDataRoot -Recurse -File -Filter "LockScreen*.jpg" -ErrorAction SilentlyContinue)
+            foreach ($lf in $lockFiles) {
+                if ($DryRun) {
+                    Write-Log "Simulacion SystemData LockScreen: reemplazar '$($lf.FullName)' con '$lockImg'" "DRYRUN"
+                } else {
+                    try {
+                        [System.IO.File]::SetAttributes($lf.FullName, [System.IO.FileAttributes]::Normal)
+                        Copy-Item -LiteralPath $lockImg -Destination $lf.FullName -Force -ErrorAction Stop
+                        Write-Log "Cache de pantalla de bloqueo actualizada: $($lf.FullName)"
+                    } catch {
+                        Write-Log "No se pudo actualizar '$($lf.FullName)': $($_.Exception.Message)" "WARN"
+                    }
+                }
+            }
+        }
+    }
+} catch {
+    Write-Log "Error actualizando cache SystemData de pantalla de bloqueo: $($_.Exception.Message)" "WARN"
+}
+
 # Marcar apagado limpio eliminando la bandera de sesion activa
 if (-not $DryRun) {
     $dirtyFlag = Join-Path $BaseDir "session.dirty"

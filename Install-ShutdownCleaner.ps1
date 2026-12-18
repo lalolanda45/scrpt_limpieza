@@ -145,20 +145,31 @@ function Set-SchoolBranding {
         $avatarDst = Join-Path $acctPicDir $AvatarDstName
         Copy-Item -LiteralPath $AvatarSrc -Destination $avatarDst -Force
 
+        # Guardar ruta en config.json para que SYSTEM la aplique a todos los SIDs al apagar sin PermissionDenied
+        if ($ConfigObj.PSObject.Properties["DefaultAvatarPath"]) {
+            $ConfigObj.DefaultAvatarPath = $avatarDst
+        } else {
+            $ConfigObj | Add-Member -MemberType NoteProperty -Name "DefaultAvatarPath" -Value $avatarDst -Force
+        }
+
         $acctUsersRoot = "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\AccountPicture\Users"
-        if (-not (Test-Path $acctUsersRoot)) { New-Item -Path $acctUsersRoot -Force | Out-Null }
+        if (-not (Test-Path $acctUsersRoot)) { New-Item -Path $acctUsersRoot -Force -ErrorAction SilentlyContinue | Out-Null }
         $sizes = @("Image32", "Image40", "Image48", "Image96", "Image192", "Image200", "Image240", "Image448", "Image1080")
 
         Get-ChildItem -Path "HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList" -ErrorAction SilentlyContinue |
             Where-Object { $_.PSChildName -match '^S-1-5-21-|^S-1-12-1-' } |
             ForEach-Object {
-                $sidKey = Join-Path $acctUsersRoot $_.PSChildName
-                if (-not (Test-Path $sidKey)) { New-Item -Path $sidKey -Force | Out-Null }
-                foreach ($sz in $sizes) {
-                    Set-ItemProperty -Path $sidKey -Name $sz -Value $avatarDst -Type String -Force
+                try {
+                    $sidKey = Join-Path $acctUsersRoot $_.PSChildName
+                    if (-not (Test-Path $sidKey)) { New-Item -Path $sidKey -Force -ErrorAction Stop | Out-Null }
+                    foreach ($sz in $sizes) {
+                        Set-ItemProperty -Path $sidKey -Name $sz -Value $avatarDst -Type String -Force -ErrorAction Stop
+                    }
+                } catch {
+                    # Otros SIDs pertenecen a SYSTEM; se aplicaran automaticamente al apagar como SYSTEM
                 }
             }
-        Write-Host "[OK] Escudo $SchoolLabel asignado como imagen de perfil para todos los usuarios." -ForegroundColor Green
+        Write-Host "[OK] Escudo $SchoolLabel configurado ($avatarDst; se aplicara a todos los usuarios)." -ForegroundColor Green
     }
 }
 

@@ -1057,6 +1057,37 @@ try {
     Write-Log "Error actualizando cache SystemData de pantalla de bloqueo: $($_.Exception.Message)" "WARN"
 }
 
+# 4.6. APLICAR IMAGEN DE PERFIL INSTITUCIONAL A TODOS LOS USUARIOS (ejecutando como SYSTEM)
+try {
+    $avatarPath = if ($config.PSObject.Properties["DefaultAvatarPath"]) { [string]$config.DefaultAvatarPath } else { "" }
+    if (-not [string]::IsNullOrWhiteSpace($avatarPath) -and (Test-Path -LiteralPath $avatarPath)) {
+        $acctUsersRoot = "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\AccountPicture\Users"
+        if (-not (Test-Path $acctUsersRoot)) { New-Item -Path $acctUsersRoot -Force | Out-Null }
+        $sizes = @("Image32", "Image40", "Image48", "Image96", "Image192", "Image200", "Image240", "Image448", "Image1080")
+
+        Get-ChildItem -Path "HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList" -ErrorAction SilentlyContinue |
+            Where-Object { $_.PSChildName -match '^S-1-5-21-|^S-1-12-1-' } |
+            ForEach-Object {
+                $sid = $_.PSChildName
+                if ($DryRun) {
+                    Write-Log "Simulacion imagen de perfil: asignar '$avatarPath' a SID $sid" "DRYRUN"
+                } else {
+                    try {
+                        $sidKey = Join-Path $acctUsersRoot $sid
+                        if (-not (Test-Path $sidKey)) { New-Item -Path $sidKey -Force | Out-Null }
+                        foreach ($sz in $sizes) {
+                            Set-ItemProperty -Path $sidKey -Name $sz -Value $avatarPath -Type String -Force
+                        }
+                    } catch {
+                        Write-Log "No se pudo asignar avatar a SID ${sid}: $($_.Exception.Message)" "WARN"
+                    }
+                }
+            }
+    }
+} catch {
+    Write-Log "Error aplicando imagen de perfil institucional: $($_.Exception.Message)" "WARN"
+}
+
 # Marcar apagado limpio eliminando la bandera de sesion activa
 if (-not $DryRun) {
     $dirtyFlag = Join-Path $BaseDir "session.dirty"
